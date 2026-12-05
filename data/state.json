@@ -1,5 +1,9 @@
 {
  "alerts": {
+  "hidden-city": {
+   "armed": true,
+   "last": null
+  },
   "self-transfer": {
    "armed": true,
    "last": null
@@ -9,7 +13,32 @@
    "last": null
   }
  },
- "hc_obs": {},
+ "hc_obs": {
+  "hidden-city:BOM:2027-02-07": {
+   "at": "2026-12-06T02:52+05:30",
+   "best": null
+  },
+  "hidden-city:BOM:2027-02-08": {
+   "at": "2026-12-06T02:52+05:30",
+   "best": null
+  },
+  "hidden-city:DEL:2027-02-07": {
+   "at": "2026-12-06T02:52+05:30",
+   "best": null
+  },
+  "hidden-city:DEL:2027-02-08": {
+   "at": "2026-12-06T02:52+05:30",
+   "best": null
+  },
+  "hidden-city:JAI:2027-02-07": {
+   "at": "2026-12-06T02:52+05:30",
+   "best": null
+  },
+  "hidden-city:JAI:2027-02-08": {
+   "at": "2026-12-06T02:52+05:30",
+   "best": null
+  }
+ },
  "health": {
   "cleartrip:2027-02-07:8 PM - 12 AM": {
    "alerted": false,
@@ -17,7 +46,7 @@
   },
   "cleartrip:2027-02-08:12 AM - 8 AM": {
    "alerted": false,
-   "fails": 1,
+   "fails": 0,
    "last_error": "partial (21 of 22 cards read), priced 9"
   },
   "coverage": {
@@ -26,9 +55,34 @@
   },
   "google:2027-02-07": {
    "alerted": false,
-   "fails": 0
+   "fails": 1,
+   "last_error": "FAIL Google: 'Oops, something went wrong'"
   },
   "google:2027-02-08": {
+   "alerted": false,
+   "fails": 0
+  },
+  "hidden-city:BOM:2027-02-07": {
+   "alerted": false,
+   "fails": 0
+  },
+  "hidden-city:BOM:2027-02-08": {
+   "alerted": false,
+   "fails": 0
+  },
+  "hidden-city:DEL:2027-02-07": {
+   "alerted": false,
+   "fails": 0
+  },
+  "hidden-city:DEL:2027-02-08": {
+   "alerted": false,
+   "fails": 0
+  },
+  "hidden-city:JAI:2027-02-07": {
+   "alerted": false,
+   "fails": 0
+  },
+  "hidden-city:JAI:2027-02-08": {
    "alerted": false,
    "fails": 0
   },
@@ -39,6 +93,24 @@
   }
  },
  "sweeps": {
+  "hidden-city:BOM:2027-02-07": {
+   "ok_at": "2026-12-06T02:52+05:30"
+  },
+  "hidden-city:BOM:2027-02-08": {
+   "ok_at": "2026-12-06T02:52+05:30"
+  },
+  "hidden-city:DEL:2027-02-07": {
+   "ok_at": "2026-12-06T02:52+05:30"
+  },
+  "hidden-city:DEL:2027-02-08": {
+   "ok_at": "2026-12-06T02:52+05:30"
+  },
+  "hidden-city:JAI:2027-02-07": {
+   "ok_at": "2026-12-06T02:52+05:30"
+  },
+  "hidden-city:JAI:2027-02-08": {
+   "ok_at": "2026-12-06T02:52+05:30"
+  },
   "self-transfer": {
    "fail_at": "2026-12-06T02:33+05:30"
   }
