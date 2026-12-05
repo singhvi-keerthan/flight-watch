@@ -157,6 +157,7 @@ airport) now price Google's unpriced rows, e.g. AI 22:00 Feb 7.
 
 - Run now: `gh workflow run watch.yml -R singhvi-keerthan/flight-watch`
 - Test the email path: `gh workflow run watch.yml -R singhvi-keerthan/flight-watch -f test_email=true`
+  (Run 2026-12-06 02:32 IST: Keerthan confirmed the test email reached his nexie.ai inbox.)
 - Local dry run (prints emails): `FIRECRAWL_API_KEY=... DRY_RUN=1 FW_DATA=/tmp/fw python3 -I watch.py`
 - Tests: `python3 -I -m unittest discover -s tests`
 - Change the target: `THRESHOLD` in `watch.py`, push.
