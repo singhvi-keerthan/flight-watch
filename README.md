@@ -1,7 +1,7 @@
 # flight-watch
 
 Watches one trip, **Bengaluru (BLR) → Udaipur (UDR), one way, 2 adults**, and emails when the
-fare reaches **₹18,000 for both (₹9,000 each)**. It runs on GitHub Actions every 2 hours, so it
+fare reaches **₹18,000 for both (₹9,000 each)**. It runs on GitHub Actions every 6 hours, so it
 keeps going while the Mac sleeps, and it stops checking after the trip window closes.
 
 ## Keerthan's rules (his words, 2026-12-06)
@@ -38,7 +38,7 @@ keeps going while the Mac sleeps, and it stops checking after the trip window cl
    A failed email isn't marked as sent, so the next run retries it.
 7. Appends a line to `data/history.jsonl` and commits `data/` back.
 
-Credits: about 4 per run on average, plus the sweeps. Roughly 70/day, about 4.5k until Feb 8.
+Credits (from the first live runs: 14, 27, 42): about 8–14 per normal run (the 5-credit fallback kicks in when Google errors), plus the sweeps. At 4 runs a day, roughly 50–70/day, about 3–4.5k until Feb 8.
 
 ## Countering the asymmetry
 
@@ -94,7 +94,7 @@ Credits: about 4 per run on average, plus the sweeps. Roughly 70/day, about 4.5k
 
 ## My calls (Keerthan delegated setup/data; flip any of these)
 
-- GitHub Actions in a private repo, every 2h at :23 UTC. Not the Mac (it sleeps), not a Claude cloud task (tokens every run, results vary).
+- GitHub Actions, every 6h at :23 UTC (was every 2h; Keerthan 2026-12-06: "I think the frequency is too high"). Not the Mac (it sleeps), not a Claude cloud task (tokens every run, results vary).
 - Firecrawl, not a free scraper on GitHub runners (their IPs get Google consent/captcha pages).
 - Self-transfer minimum gap 3h; hubs BOM and DEL, where today's in-window one-ticket connections go. HYD and JAI
   aren't swept (4 credits more per sweep each); Google's one-ticket list still includes any HYD connection.

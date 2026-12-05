@@ -2,7 +2,7 @@ name: flight-watch
 
 on:
   schedule:
-    - cron: "23 */2 * * *"   # every 2h (UTC), off the hour; GitHub often starts these late
+    - cron: "23 */6 * * *"   # every 6h (UTC) = 05:53, 11:53, 17:53, 23:53 IST; GitHub often starts these late
   workflow_dispatch:
     inputs:
       test_email:
