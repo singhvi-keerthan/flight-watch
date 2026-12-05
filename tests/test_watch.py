@@ -546,8 +546,26 @@ class RoundThree(RunFlow):
         self.assertIn("₹16,000", sent[0])
         self.assertEqual([c[1] for c in fetch.calls if c[0] == "api"], [FEB8[1], FEB8[1]])
         self.assertEqual(self.state()["alerts"]["through"]["sources"][0][0], "api")
-        w.run(RouteFetch({}), NOW, send=lambda s, b: sent.append(s))
+        w.run(RouteFetch({}, partial=[tuple(FEB8[1:4])]), NOW, send=lambda s, b: sent.append(s))
         self.assertFalse(self.state()["alerts"]["through"]["armed"])
+
+    def test_complete_google_read_rearms_fallback_fare(self):
+        route = tuple(FEB8[1:4])
+        page = json.loads((FX / "api_2027-02-08.json").read_text())
+        flight = next(f for f in page["flights"] if f["segments"][0]["flight_number"] == "5205")
+        page["flights"] = [dict(flight, price={"amount": 16000})]
+        fallback = RouteFetch({}, partial=[route])
+        fallback.api = lambda *args, **opts: page
+        sent = []
+        send = lambda subject, body: sent.append(subject)
+        self.assertEqual(w.run(fallback, NOW, send), 0)
+        self.assertEqual(self.state()["alerts"]["through"]["sources"], [["api", *route, {"max_stops": 1}, "through"]])
+        row = w.parse_google_label(self.labels[1], *route, "https://g")
+        self.assertEqual(w.run(RouteFetch({route: [dict(row, price=20000)]}), NOW, send), 0)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(w.run(RouteFetch({route: [dict(row, price=16000)]}), NOW, send), 0)
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(all("₹16,000" in subject for subject in sent))
 
     def test_timeout_keeps_rows_from_earlier_attempt(self):
         pages = [{"results": 6, "labels": self.labels[:2]}, RuntimeError("Firecrawl: timeout"), RuntimeError("Firecrawl: timeout")]

@@ -698,6 +698,7 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                 if not meta.get("partial"):
                     status[google_status] = "ok"
                     complete_reads.append(["google", date, ORIGIN, DEST, MAX_STOPS])
+                    complete_reads.append(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"])
                     continue
                 status[google_status] = f"partial ({meta['partial']})"
             except Exception as e:  # noqa: BLE001 - every failure is reported, none is fatal
@@ -754,6 +755,7 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                                     ok = False
                                 else:
                                     complete_reads.append(["google", date, o, d, None])
+                                    complete_reads.append(["api", date, o, d, {"max_stops": 0}, "through"])
                             except Exception as e:  # noqa: BLE001
                                 ok = False  # first-page fallback can find a pair but cannot prove coverage
                                 try:

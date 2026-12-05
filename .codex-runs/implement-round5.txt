@@ -1,0 +1,5 @@
+[watch.py:run()](/Users/keerthan.singhvi/flight-watch/watch.py:700) now counts a complete Google read as covering the API fallback for the same date and route, for both main-route fares and self-transfer legs.
+
+[test_complete_google_read_rearms_fallback_fare](/Users/keerthan.singhvi/flight-watch/tests/test_watch.py:552) verifies that ₹16,000 → ₹20,000 → ₹16,000 sends two alerts. It reproduced the missed second alert before the fix. The existing partial-read test now explicitly supplies a partial Google read.
+
+`python3 -I -m unittest discover -s tests` — **72 tests passed**.
