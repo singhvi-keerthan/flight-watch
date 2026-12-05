@@ -1,0 +1,24 @@
+1. **High · Lines 67–77, 101–103.** A Feb 7 flight returned only by the Feb 8 search can disappear during confirmation. Union both responses. Filter on the first segment’s dated `Asia/Kolkata` departure, preserve the query that found it, and deduplicate by ordered flights, airports and timestamps, retaining the lowest valid quote. Test both inclusive endpoints and one minute outside each. The cutoff is Feb 8 02:30 UTC. Exclude departed flights before alerting.
+
+2. **High · Lines 34–37, 74, 80–85.** Searching onward legs only on Feb 8 misses a valid Feb 7 evening connection. Search both onward dates and join at the same airport using dated arrivals and departures. Test the three-hour minimum exactly. The documented 23:30→08:45 example should fail an eight-hour total limit and pass an eight-hour layover limit.
+
+3. **High · Lines 70–77, 93–105.** Fifty out-of-window rows could hide a qualifying fare on page two. A renamed price field could make every fare appear null while runs stay green. Follow pagination where available and flag uncertain coverage otherwise. Validate schema, INR and two-adult price scope. Preserve genuine nulls for follow-up before ranking. Track failures by source and query date so one healthy response cannot mask another’s failure.
+
+4. **High · Lines 56–57, 67–68, 104–105.** A disabled or dropped schedule cannot increment its own failure counter. Run from the default branch, schedule off the hour, and have an independent monitor alert on overdue successful runs until cutoff. GitHub’s 60-day inactivity rule applies to public repositories. [GitHub schedule documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
+5. **High · Lines 101–105, 117–119.** Overlapping runs can lose a state push. Recording an alert before delivery can suppress it forever. Serialize writers, verify push permissions, retry conflicts against current state, and persist pending alerts with stable IDs. Mark delivery after acknowledgement. A global ₹8,000 split-ticket low also silences a later ₹8,400 nonstop. Scope repeat alerts to Keerthan’s answer below.
+
+6. **High · Lines 86–103.** Repeating one date search can return the same cached quote or a different flight. Reconfirm the exact offer at its source with verified freshness, including both split legs or the entire hidden-city ticket. If the cheapest candidate fails confirmation, check the next qualifying candidate.
+
+7. **Medium · Lines 38–43, 80–89, 121–123.** Three hidden-city searches cover only half the destination/date combinations. Require an actual BLR→UDR first segment and price the whole ticket. Full two-date coverage costs 30 credits/week. Both onward dates bring split searches to 80/day. Today’s sample found no saving from either sweep. The simpler two-search core costs 120/day and retains the exact through-fare threshold.
+
+8. **Medium · Lines 44–49, 92–99.** Separate fares give no upper bound on a through-fare. Keep them eligible only as valid split pairs. Spike the browser on the intended runner with a known unpriced itinerary. Verify exact flights and the final two-adult total, record runtime and blocks, and report unresolved carriers, including SpiceJet.
+
+9. **Medium · Lines 107–115.** Remote polling keeps repeated searches out of Keerthan’s browser. Provider session isolation is unverified. A checkout increase could reflect inventory, fees or stale data. Compare timestamped totals for identical fare conditions and remove the attribution to personalization. Private browsing still allows sites to observe activity. [Chrome documentation](https://support.google.com/chrome/answer/95464/browse-in-private-computer?hl=en-GB)
+
+**Questions for Keerthan**
+
+- Is ₹8,500 per adult or for both? Does eight hours cap total travel or layover?
+- Should a return below target trigger again? Should nonstop, protected connections and separate-ticket or hidden-city offers alert independently?
+- Which fare and health alert channels should the watcher use?
+- Are both grey-area sweeps worth the additional credits for this trip?

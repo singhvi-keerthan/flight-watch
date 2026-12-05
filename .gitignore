@@ -1,0 +1,3 @@
+__pycache__/
+.codex-runs/*.events.jsonl
+.env

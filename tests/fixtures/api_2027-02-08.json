@@ -1,0 +1,392 @@
+{
+"available_results": 6,
+"baggage_policies": [
+{
+"airline": "AI",
+"airline_name": "Air India",
+"url": "https://www.airindia.com/in/en/travel-information/baggage-guidelines.html"
+},
+{
+"airline": "6E",
+"airline_name": "IndiGo",
+"url": "https://www.goindigo.in/baggage/baggage-allowance.html"
+},
+{
+"airline": "SG",
+"airline_name": "SpiceJet",
+"url": "https://corporate.spicejet.com/AirTravelBaggageFaq.aspx"
+}
+],
+"continuation": null,
+"coverage": "first_results_page",
+"flights": [
+{
+"airport_change": false,
+"bags_included": {
+"carry_on": 2,
+"checked": null
+},
+"cabin_matches_request": true,
+"destination": "UDR",
+"duration_minutes": 480,
+"group": "top",
+"origin": "BLR",
+"price": {
+"amount": 17948,
+"currency": "INR"
+},
+"price_with_requested_bags": null,
+"segments": [
+{
+"aircraft": "Airbus A321neo",
+"airline": "6E",
+"airline_name": "IndiGo",
+"arrival_local": "2027-02-08T11:45:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T09:55:00",
+"destination": "BOM",
+"duration_minutes": 110,
+"flight_number": "5256",
+"origin": "BLR"
+},
+{
+"aircraft": "Airbus A321neo",
+"airline": "6E",
+"airline_name": "IndiGo",
+"arrival_local": "2027-02-08T17:55:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T16:30:00",
+"destination": "UDR",
+"duration_minutes": 85,
+"flight_number": "6027",
+"origin": "BOM"
+}
+],
+"selection": [
+{
+"airline": "6E",
+"departure_date": "2027-02-08",
+"destination": "BOM",
+"flight_number": "5256",
+"origin": "BLR"
+},
+{
+"airline": "6E",
+"departure_date": "2027-02-08",
+"destination": "UDR",
+"flight_number": "6027",
+"origin": "BOM"
+}
+],
+"stops": 1
+},
+{
+"airport_change": false,
+"bags_included": {
+"carry_on": 2,
+"checked": null
+},
+"cabin_matches_request": true,
+"destination": "UDR",
+"duration_minutes": 330,
+"group": "top",
+"origin": "BLR",
+"price": {
+"amount": 21094,
+"currency": "INR"
+},
+"price_with_requested_bags": null,
+"segments": [
+{
+"aircraft": "Airbus A321neo",
+"airline": "6E",
+"airline_name": "IndiGo",
+"arrival_local": "2027-02-08T05:05:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T03:15:00",
+"destination": "BOM",
+"duration_minutes": 110,
+"flight_number": "5205",
+"origin": "BLR"
+},
+{
+"aircraft": "Airbus A320neo",
+"airline": "6E",
+"airline_name": "IndiGo",
+"arrival_local": "2027-02-08T08:45:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T07:15:00",
+"destination": "UDR",
+"duration_minutes": 90,
+"flight_number": "6794",
+"origin": "BOM"
+}
+],
+"selection": [
+{
+"airline": "6E",
+"departure_date": "2027-02-08",
+"destination": "BOM",
+"flight_number": "5205",
+"origin": "BLR"
+},
+{
+"airline": "6E",
+"departure_date": "2027-02-08",
+"destination": "UDR",
+"flight_number": "6794",
+"origin": "BOM"
+}
+],
+"stops": 1
+},
+{
+"airport_change": false,
+"bags_included": {
+"carry_on": 2,
+"checked": null
+},
+"cabin_matches_request": true,
+"destination": "UDR",
+"duration_minutes": 135,
+"group": "top",
+"origin": "BLR",
+"price": {
+"amount": 21928,
+"currency": "INR"
+},
+"price_with_requested_bags": null,
+"segments": [
+{
+"aircraft": "Airbus A321neo",
+"airline": "6E",
+"airline_name": "IndiGo",
+"arrival_local": "2027-02-08T08:55:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T06:40:00",
+"destination": "UDR",
+"duration_minutes": 135,
+"flight_number": "687",
+"origin": "BLR"
+}
+],
+"selection": [
+{
+"airline": "6E",
+"departure_date": "2027-02-08",
+"destination": "UDR",
+"flight_number": "687",
+"origin": "BLR"
+}
+],
+"stops": 0
+},
+{
+"airport_change": false,
+"bags_included": {
+"carry_on": 2,
+"checked": null
+},
+"cabin_matches_request": true,
+"destination": "UDR",
+"duration_minutes": 555,
+"group": "other",
+"origin": "BLR",
+"price": {
+"amount": 21808,
+"currency": "INR"
+},
+"price_with_requested_bags": null,
+"segments": [
+{
+"aircraft": "Airbus A321neo",
+"airline": "6E",
+"airline_name": "IndiGo",
+"arrival_local": "2027-02-09T01:30:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T23:30:00",
+"destination": "BOM",
+"duration_minutes": 120,
+"flight_number": "6189",
+"origin": "BLR"
+},
+{
+"aircraft": "Airbus A320neo",
+"airline": "6E",
+"airline_name": "IndiGo",
+"arrival_local": "2027-02-09T08:45:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-09T07:15:00",
+"destination": "UDR",
+"duration_minutes": 90,
+"flight_number": "6794",
+"origin": "BOM"
+}
+],
+"selection": [
+{
+"airline": "6E",
+"departure_date": "2027-02-08",
+"destination": "BOM",
+"flight_number": "6189",
+"origin": "BLR"
+},
+{
+"airline": "6E",
+"departure_date": "2027-02-09",
+"destination": "UDR",
+"flight_number": "6794",
+"origin": "BOM"
+}
+],
+"stops": 1
+},
+{
+"airport_change": false,
+"bags_included": {
+"carry_on": null,
+"checked": null
+},
+"cabin_matches_request": true,
+"destination": "UDR",
+"duration_minutes": 295,
+"group": "other",
+"origin": "BLR",
+"price": {
+"amount": null,
+"currency": null
+},
+"price_with_requested_bags": null,
+"segments": [
+{
+"aircraft": "Airbus A320neo",
+"airline": "AI",
+"airline_name": "Air India",
+"arrival_local": "2027-02-08T09:05:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T07:15:00",
+"destination": "BOM",
+"duration_minutes": 110,
+"flight_number": "2402",
+"origin": "BLR"
+},
+{
+"aircraft": "Airbus A320neo",
+"airline": "AI",
+"airline_name": "Air India",
+"arrival_local": "2027-02-08T12:10:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T10:30:00",
+"destination": "UDR",
+"duration_minutes": 100,
+"flight_number": "2579",
+"origin": "BOM"
+}
+],
+"selection": [
+{
+"airline": "AI",
+"departure_date": "2027-02-08",
+"destination": "BOM",
+"flight_number": "2402",
+"origin": "BLR"
+},
+{
+"airline": "AI",
+"departure_date": "2027-02-08",
+"destination": "UDR",
+"flight_number": "2579",
+"origin": "BOM"
+}
+],
+"stops": 1
+},
+{
+"airport_change": false,
+"bags_included": {
+"carry_on": null,
+"checked": null
+},
+"cabin_matches_request": true,
+"destination": "UDR",
+"duration_minutes": 655,
+"group": "other",
+"origin": "BLR",
+"price": {
+"amount": null,
+"currency": null
+},
+"price_with_requested_bags": null,
+"segments": [
+{
+"aircraft": "Boeing 737",
+"airline": "SG",
+"airline_name": "SpiceJet",
+"arrival_local": "2027-02-08T09:20:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T07:20:00",
+"destination": "BOM",
+"duration_minutes": 120,
+"flight_number": "115",
+"origin": "BLR"
+},
+{
+"aircraft": "Boeing 737",
+"airline": "SG",
+"airline_name": "SpiceJet",
+"arrival_local": "2027-02-08T18:15:00",
+"cabin_class": "economy",
+"departure_local": "2027-02-08T16:30:00",
+"destination": "UDR",
+"duration_minutes": 105,
+"flight_number": "620",
+"origin": "BOM"
+}
+],
+"selection": [
+{
+"airline": "SG",
+"departure_date": "2027-02-08",
+"destination": "BOM",
+"flight_number": "115",
+"origin": "BLR"
+},
+{
+"airline": "SG",
+"departure_date": "2027-02-08",
+"destination": "UDR",
+"flight_number": "620",
+"origin": "BOM"
+}
+],
+"stops": 1
+}
+],
+"notices": [],
+"observed_at_ms": 1796500553587,
+"price_scope": "one_way_total",
+"query": {
+"adults": 2,
+"cabin_class": "economy",
+"carry_on_bags": 0,
+"checked_bags": 0,
+"children": 0,
+"currency": "INR",
+"departure_date": "2027-02-08",
+"destination": "UDR",
+"infants_in_seat": 0,
+"infants_on_lap": 0,
+"limit": 50,
+"market": "IN",
+"max_stops": 1,
+"origin": "BLR",
+"return_date": null,
+"selected_outbound": []
+},
+"returned": 6,
+"search_url": "https://www.google.com/travel/flights?tfs=CBwQAhogEgoyMDI3LTAyLTA4KAFqBwgBEgNCTFJyBwgBEgNVRFJAAUABSAFwAZgBAg&hl=en&gl=IN&curr=INR",
+"selected_outbound": null,
+"skipped_results": 0,
+"stage": "one_way",
+"truncated": false
+}
