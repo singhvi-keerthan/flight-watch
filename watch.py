@@ -35,7 +35,7 @@ WIN_START = dt.datetime(2027, 2, 7, 14, 0, tzinfo=IST)
 WIN_END = dt.datetime(2027, 2, 8, 8, 0, tzinfo=IST)
 MAX_STOPS = 1
 MAX_TOTAL_MIN = 10 * 60     # "make it total 10h": whole trip, BLR departure to UDR arrival
-THRESHOLD = 17_000          # "8.5k" per person, for 2 people
+THRESHOLD = 18_000          # "up it to 18k" (2026-12-06; was "8.5k" per person = ₹17,000 for 2)
 
 # My calls (logged in README.md)
 HUBS = ["BOM", "DEL"]

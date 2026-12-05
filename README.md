@@ -1,7 +1,7 @@
 # flight-watch
 
 Watches one trip, **Bengaluru (BLR) → Udaipur (UDR), one way, 2 adults**, and emails when the
-fare reaches **₹17,000 for both (₹8,500 each)**. It runs on GitHub Actions every 2 hours, so it
+fare reaches **₹18,000 for both (₹9,000 each)**. It runs on GitHub Actions every 2 hours, so it
 keeps going while the Mac sleeps, and it stops checking after the trip window closes.
 
 ## Keerthan's rules (his words, 2026-12-06)
@@ -11,7 +11,7 @@ keeps going while the Mac sleeps, and it stops checking after the trip window cl
 | Route, party | "blr to udr one way 2 people" | `ORIGIN, DEST, ADULTS` |
 | Window | "either 7th feb after 2 pm or 8th morning until 8am and in between" | departs 2027-02-07 14:00 to 2027-02-08 08:00 IST |
 | Stops / time | "non stop or 1stop upto 8h", then "make it total 10h" | ≤ 1 stop, BLR departure to UDR arrival ≤ 10h |
-| Alert | "should ping if the price reaches 8.5k or under", then "Per person (₹17,000 total)" | `THRESHOLD = 17_000` for 2 |
+| Alert | "should ping if the price reaches 8.5k or under", then "Per person (₹17,000 total)", then "up it to 18k" | `THRESHOLD = 18_000` for 2 |
 | Channel | "Email", then "Reuse work sender" | meeting-mailer's Gmail app password, from and to the nexie.ai inbox |
 | Setup / data | "u can decide the setup, it should run even if the mac is sleeping", "firecrawl or free - ur call" | GitHub Actions + Firecrawl |
 | Grey area | "go full on on grey area" | self-transfer + hidden-city sweeps |
@@ -30,10 +30,10 @@ keeps going while the Mac sleeps, and it stops checking after the trip window cl
    with a ≥ 3h gap and the same 10h total limit (8 credits).
 4. **Hidden-city** (every 6.5 days): tickets BLR→DEL/BOM/JAI whose first leg is BLR→UDR (6 × 5 credits).
 5. **Alert** per ticket type (one ticket / 2 separate tickets / hidden-city): when the best qualifying
-   fare is ≤ ₹17,000, re-check the exact itinerary (same flights, stops, connection) at its source, each
+   fare is ≤ ₹18,000, re-check the exact itinerary (same flights, stops, connection) at its source, each
    source fetched once, every candidate tried in price order, email, then save "sent" immediately.
    One-ticket fares are alerted before the optional sweeps run. Email again only when the *confirmed*
-   price is a new low, or after a complete read saw the fare back above ₹17,000 (an outage never re-arms).
+   price is a new low, or after a complete read saw the fare back above ₹18,000 (an outage never re-arms).
 6. **Health**: on the 3rd failed run in a row of any source, one email; another when it recovers.
    A failed email isn't marked as sent, so the next run retries it.
 7. Appends a line to `data/history.jsonl` and commits `data/` back.

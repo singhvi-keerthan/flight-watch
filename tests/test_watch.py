@@ -176,15 +176,16 @@ class SelfTransfer(unittest.TestCase):
 class Alerts(unittest.TestCase):
     def test_state_machine(self):
         st = {"armed": True, "last": None}
-        self.assertFalse(w.should_alert(st, 17001))
-        self.assertTrue(w.should_alert(st, 17000))
-        st.update(armed=False, last=17000)
-        self.assertFalse(w.should_alert(st, 17000))   # same price, already told
+        T = w.THRESHOLD
+        self.assertFalse(w.should_alert(st, T + 1))
+        self.assertTrue(w.should_alert(st, T))
+        st.update(armed=False, last=T)
+        self.assertFalse(w.should_alert(st, T))       # same price, already told
         self.assertTrue(w.should_alert(st, 16500))    # new low
         st.update(last=16500)
         self.assertFalse(w.should_alert(st, None, coverage_ok=False))  # outage: no re-arm
         self.assertFalse(st["armed"])
-        self.assertFalse(w.should_alert(st, 18000))   # went back above on a full read -> re-armed
+        self.assertFalse(w.should_alert(st, T + 1000))  # went back above on a full read -> re-armed
         self.assertTrue(st["armed"])
         self.assertTrue(w.should_alert(st, 16500))    # reached again
 
@@ -390,7 +391,7 @@ class RoundTwo(RunFlow):
         self.assertFalse(read([google.copy()], 16000)["armed"])
         self.assertEqual(len(sent), 1)
         self.assertFalse(read([google.copy()], 18000)["armed"])  # ₹16,740 after the instant discount
-        self.assertTrue(read([google.copy()], 19000)["armed"])
+        self.assertTrue(read([google.copy()], 20000)["armed"])  # ₹18,600 after the discount: above ₹18,000
         read([google.copy()], 16000)
         self.assertEqual(len(sent), 2)
 
