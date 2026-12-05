@@ -1,0 +1,18 @@
+At `bbb62df`, all 63 tests passed with in-memory storage. Offline replays still produced a stale-price email and a missed Cleartrip fare. Line numbers refer to [watch.py](/Users/keerthan.singhvi/flight-watch/watch.py) unless noted.
+
+### Round-3 verdicts
+
+| Item | Verdict | Proving lines |
+|---|---|---|
+| Cheapest confirmed fare and confirmed alternatives | FIXED | 648–655 sorts confirmations and emails the minimum. |
+| Confirmation recovery and API first-page omissions | FIXED | 643–644 records success before SMTP. 472, 502–505 treats omissions as unknown. |
+| Google retry preservation and partial-read health | PARTIAL | 409–421 merges disjoint labels and flags four-of-five reads. Repriced labels inflate coverage, and below 80% the readable fares are discarded. |
+| Hidden-city health and staggered rearming | FIXED for new failures; PARTIAL for existing state | 765 removes failed observations; 785–786 tracks individual queries. At 770, replaying a pre-fix DEL failure in backoff let BOM rearm the alert. Reject observations older than `fail_at`. |
+| Delivery, retry scope and dedupe | FIXED under owner rulings | 655–660, 736–739, 772–775, 272. |
+
+### New defects
+
+- **High · 409–417, 506.** One flight repriced from ₹15,000 to ₹19,000 counted as two advertised results. Even when the second read was complete, confirmation emailed ₹15,000. Merge by itinerary, replace superseded quotes, and prefer the latest complete read.
+- **High · 419–422.** One valid target fare plus one malformed label discarded both after three attempts. A first-page fallback can omit the target. Return readable rows as partial and supplement them with fallback results.
+- **High · 100, 301, 501.** A ₹16,000 compact Cleartrip card became a detailed card on recheck. Its added connection and second flight number rejected both candidates. Match across layouts using the shared flight number, times and stops, rejecting conflicting known fields.
+- **Medium · 690, 710, 728–736.** Skipping a previously qualifying Cleartrip slot rearmed an unchanged ₹16,000 fare and produced a duplicate email. A first-page self-transfer fallback also rearmed. Require verified coverage of previously qualifying sources before rearming.

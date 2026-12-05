@@ -55,6 +55,32 @@ class ParseGoogle(unittest.TestCase):
 
 
 class ParseCleartrip(unittest.TestCase):
+    def test_cross_layout_confirmation_and_price_fill_reject_conflicting_fields(self):
+        date, slot = "2027-02-08", "12 AM - 8 AM"
+        compact, = w.parse_cleartrip("IndiGo\n6E-5205\n03:15\n5h 30m\n1 stop\n08:45\n₹8,000\n/Adult",
+                                     date, slot=slot)
+        detailed, = w.parse_cleartrip("IndiGo\n6E 5205, 6E 6794\n03:15\nBengaluru\n5h 30m\n1 stop at BOM\n"
+                                      "08:45\nUdaipur\n₹8,100\n/adult", date, slot=slot)
+
+        def check(a, b, matches):
+            fetch = FakeFetch([])
+            fetch.cleartrip = lambda date, slot: ([b], {})
+            fresh = w.confirm(a, fetch, {}, NOW)
+            self.assertEqual(fresh and fresh["price"], b["price"] if matches else None)
+            missing = dict(a, price=None)
+            self.assertEqual(w.fill_prices([missing], [b]), int(matches))
+            self.assertEqual(missing["price"], b["price"] if matches else None)
+
+        check(compact, detailed, True)
+        check(detailed, compact, True)
+        check(dict(compact, flights=["6E6794"]), detailed, False)  # only matches second leg
+        check(dict(detailed, flights=["6E5205", "6E9999"]), detailed, False)
+        check(dict(compact, via=["DEL"]), detailed, False)
+        for field, value in (("airline", "Air India"), ("stops", 0), ("dest", "DEL"),
+                             ("dep", detailed["arr"]), ("arr", detailed["dep"])):
+            with self.subTest(field=field):
+                check(dict(compact, **{field: value}), detailed, False)
+
     def test_layout_a_reads_every_card_including_dated_arrivals(self):
         rows = w.parse_cleartrip((FX / "cleartrip_A_2027-02-08.txt").read_text(), "2027-02-08")
         self.assertEqual(len(rows), 22)  # page says "22 of 55 flights"; one card shows "9 Feb"
@@ -335,6 +361,54 @@ class RoundTwo(RunFlow):
         through = w.dedupe([g, ct], by_source=True)
         self.assertEqual(sorted(o["price"] for o in through), [15000, 16000])
 
+    def test_rearm_requires_the_last_cleartrip_date_and_slot(self):
+        google = offer("2027-02-08T01:00", 300, None)
+        ct = dict(google, source="cleartrip", price=16000, flights=["6E1", "6E2"],
+                  refetch=["cleartrip", "2027-02-08", w.slot_of(google)])
+        other_slot = offer("2027-02-08T08:00", 120, None)
+        sent = []
+
+        def read(rows, price):
+            fetch = FakeFetch([[], rows])
+            fetch.cleartrip = lambda date, slot: ([dict(ct, price=price)] if slot == ct["refetch"][2] else [], {})
+            self.assertEqual(w.run(fetch, NOW, send=lambda s, b: sent.append(s)), 0)
+            return self.state()["alerts"]["through"]
+
+        first_alert = read([google.copy()], 16000)
+        self.assertFalse(read([other_slot], 16000)["armed"])
+        self.assertEqual(first_alert["sources"], [ct["refetch"]])
+        self.assertFalse(read([google.copy()], 16000)["armed"])
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(read([google.copy()], 18000)["armed"])
+        read([google.copy()], 16000)
+        self.assertEqual(len(sent), 2)
+
+    def test_first_page_for_any_self_transfer_leg_blocks_rearming(self):
+        a = self.leg("BLR", "BOM", "2027-02-08T03:15", 110, 9000)
+        b = self.leg("BOM", "UDR", "2027-02-08T08:05", 90, 7000)
+        routes = {tuple(x["refetch"][1:4]): [x] for x in (a, b)}
+        w.save_state({"sweeps": {k: v for k, v in self.state()["sweeps"].items() if k != "self-transfer"}})
+        sent = []
+        send = lambda s, body: sent.append(s)
+        w.run(RouteFetch(routes), NOW, send)
+        first_alert = self.state()["alerts"]["self-transfer"]
+
+        class Fallback(RouteFetch):
+            def google(self, date, origin, dest, max_stops=None):
+                if (date, origin, dest) == ("2027-02-07", "DEL", "UDR"):
+                    raise RuntimeError("leg unavailable")
+                return super().google(date, origin, dest, max_stops)
+
+        fetch = Fallback({})
+        self.assertEqual(w.run(fetch, NOW + dt.timedelta(hours=12), send), 0)
+        self.assertIn(("api", "2027-02-07", "DEL", "UDR"), fetch.calls)
+        self.assertFalse(self.state()["alerts"]["self-transfer"]["armed"])
+        self.assertEqual(first_alert["sources"], [a["refetch"], b["refetch"]])
+        w.run(RouteFetch(routes), NOW + dt.timedelta(hours=24), send)
+        self.assertEqual(len(sent), 1)
+        w.run(RouteFetch({}), NOW + dt.timedelta(hours=36), send)
+        self.assertTrue(self.state()["alerts"]["self-transfer"]["armed"])
+
     def test_failed_recheck_fetch_is_not_repeated_per_candidate(self):
         class Flaky(FakeFetch):
             n = 0
@@ -419,6 +493,62 @@ class RoundThree(RunFlow):
         rows, meta = w.Live(FakeFC(pages)).google("2027-02-08", "BLR", "UDR", 1)
         self.assertEqual((len(rows), meta.get("partial")), (6, None))
 
+    def test_repriced_itinerary_counts_once_and_replaces_earlier_quote(self):
+        label = self.labels[1]
+        pages = [{"results": 2, "labels": [label.replace("21094", p)]} for p in ("15000", "19000", "18000")]
+        rows, meta = w.Live(FakeFC(pages)).google(*FEB8[1:])
+        self.assertEqual([r["price"] for r in rows], [18000])
+        self.assertIn("partial", meta)
+
+    def test_confirmation_uses_latest_complete_google_page(self):
+        cheap = self.labels[1].replace("21094", "15000")
+        expensive = self.labels[1].replace("21094", "19000")
+        other = self.labels[0]
+        for latest in ([expensive, other], [other]):
+            with self.subTest(latest_count=len(latest)):
+                self.skip_sweeps()
+                pages = [{"results": 1, "labels": [other]}, {"results": 1, "labels": [cheap]},
+                         {"results": 2, "labels": [cheap]}, {"results": len(latest), "labels": latest}]
+                sent = []
+                self.assertEqual(w.run(w.Live(FakeFC(pages)), NOW, send=lambda s, b: sent.append(s)), 0)
+                self.assertEqual(sent, [])
+
+    def test_low_parse_rate_fare_alerts_even_when_supplement_fails(self):
+        cheap = self.labels[1].replace("21094", "15000")
+        partial = {"results": 2, "labels": [cheap, "unreadable label"]}
+        pages = [{"results": 1, "labels": [self.labels[0]]}] + [partial] * 3
+        pages += [RuntimeError("provider down"), {"results": 1, "labels": [cheap]}]
+        sent = []
+        self.assertEqual(w.run(w.Live(FakeFC(pages)), NOW, send=lambda s, b: sent.append(s)), 0)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("₹15,000", sent[0])
+        self.assertEqual(self.state()["health"]["google:2027-02-08"]["fails"], 1)
+
+    def test_partial_google_supplement_retains_both_sources_for_confirmation(self):
+        page = json.loads((FX / "api_2027-02-08.json").read_text())
+        flight = next(f for f in page["flights"] if f["segments"][0]["flight_number"] == "5205")
+        page["flights"] = [dict(flight, price={"amount": 16000})]
+        row = w.parse_google_label(self.labels[1].replace("21094", "15000"), *FEB8[1:4], "https://g")
+
+        class Supplement(FakeFetch):
+            def google(self, *args):
+                rows, meta = super().google(*args)
+                return rows, {"partial": "missing labels"} if rows else meta
+
+            def api(self, date, origin, dest, **opts):
+                self.calls.append(("api", date, origin, dest))
+                return page
+
+        fetch = Supplement([[], [row], [dict(row, price=19000)]])
+        sent = []
+        self.assertEqual(w.run(fetch, NOW, send=lambda s, b: sent.append(s)), 0)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("₹16,000", sent[0])
+        self.assertEqual([c[1] for c in fetch.calls if c[0] == "api"], [FEB8[1], FEB8[1]])
+        self.assertEqual(self.state()["alerts"]["through"]["sources"][0][0], "api")
+        w.run(RouteFetch({}), NOW, send=lambda s, b: sent.append(s))
+        self.assertFalse(self.state()["alerts"]["through"]["armed"])
+
     def test_timeout_keeps_rows_from_earlier_attempt(self):
         pages = [{"results": 6, "labels": self.labels[:2]}, RuntimeError("Firecrawl: timeout"), RuntimeError("Firecrawl: timeout")]
         rows, meta = w.Live(FakeFC(pages)).google("2027-02-08", "BLR", "UDR", 1)
@@ -456,6 +586,23 @@ class RoundThree(RunFlow):
         self.assertNotIn("hidden-city:DEL:2027-02-07", st["hc_obs"])
         self.assertEqual(st["health"]["hidden-city:DEL:2027-02-07"]["fails"], 1)
         self.assertNotIn("hidden-city", st["health"])
+
+    def test_hidden_city_pre_failure_observation_in_backoff_cannot_rearm(self):
+        st = self.state()
+        prev = (NOW - dt.timedelta(hours=1)).isoformat()
+        st["alerts"] = {"hidden-city": {"armed": False, "last": 16000}}
+        st["hc_obs"] = {q: {"at": prev, "best": None} for q in st["sweeps"] if q.startswith("hidden-city:")}
+        q = "hidden-city:DEL:2027-02-07"
+        st["sweeps"][q] = {"ok_at": prev, "fail_at": NOW.isoformat()}
+        del st["sweeps"]["hidden-city:BOM:2027-02-07"]
+        w.save_state(st)
+        fetch = RouteFetch({})
+        w.run(fetch, NOW, send=lambda s, b: None)
+        self.assertIn(("api", "2027-02-07", "BLR", "BOM"), fetch.calls)
+        self.assertNotIn(("api", "2027-02-07", "BLR", "DEL"), fetch.calls)
+        self.assertFalse(self.state()["alerts"]["hidden-city"]["armed"])
+        w.run(fetch, NOW + dt.timedelta(hours=4), send=lambda s, b: None)
+        self.assertTrue(self.state()["alerts"]["hidden-city"]["armed"])
 
 
 class Api(unittest.TestCase):

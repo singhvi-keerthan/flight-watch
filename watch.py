@@ -95,6 +95,8 @@ def match_key(o: dict) -> str:
 
 
 def same_itinerary(a: dict, b: dict) -> bool:
+    if a["source"] == b["source"] == "cleartrip":
+        return same_trip(a, b)
     if match_key(a) != match_key(b):
         return False
     return not (a.get("flights") and b.get("flights")) or a["flights"] == b["flights"]
@@ -283,12 +285,14 @@ def slot_of(o: dict) -> str:
 
 
 def same_trip(a: dict, b: dict) -> bool:
-    """Cross-source match. Cleartrip's compact cards don't name the connection airport, so an empty
-    via on either side matches on airline group, times and stops alone."""
-    if not a.get("via") or not b.get("via"):
-        strip = lambda o: match_key(o).rsplit("|", 1)[0]  # noqa: E731
-        return strip(a) == strip(b)
-    return match_key(a) == match_key(b)
+    """Cleartrip's compact card omits the connection and all but the first flight number."""
+    trip_a, via_a = match_key(a).rsplit("|", 1)
+    trip_b, via_b = match_key(b).rsplit("|", 1)
+    if trip_a != trip_b or (via_a and via_b and via_a != via_b):
+        return False
+    if a["origin"] != b["origin"] or a["dest"] != b["dest"]:
+        return False
+    return all(x == y for x, y in zip(a.get("flights") or [], b.get("flights") or []))
 
 
 def fill_prices(unpriced: list[dict], ct_offers: list[dict]) -> int:
@@ -298,7 +302,9 @@ def fill_prices(unpriced: list[dict], ct_offers: list[dict]) -> int:
         same = [c for c in ct_offers if same_trip(c, o)]
         if same:
             c = min(same, key=lambda x: x["price"])
-            o.update(price=c["price"], source="cleartrip", flights=c["flights"], link=c["link"], refetch=c["refetch"])
+            flights = max((c["flights"], o.get("flights") or []), key=len)
+            o.update(price=c["price"], source="cleartrip", flights=flights, via=o["via"] or c["via"],
+                     link=c["link"], refetch=c["refetch"])
             n += 1
     return n
 
@@ -385,7 +391,8 @@ class Live:
                             {"type": "wait", "milliseconds": 7000},
                             {"type": "executeJavascript", "script": G_GRAB}]}
         last, results = "", None
-        seen: dict[str, dict | None] = {}  # every label read across attempts -> parsed row (None = unparsed)
+        seen: dict[str, dict] = {}
+        unparsed = set()
         for attempt in range(3):  # Google intermittently serves "Oops, something went wrong"
             if attempt:
                 time.sleep(10)
@@ -404,21 +411,30 @@ class Live:
             if not g["labels"]:
                 last = "Google listed no flights" if g["none"] else "no flight rows found (page changed?)"
                 continue
-            if g["results"]:
-                results = max(results or 0, int(g["results"]))
+            advertised = int(g["results"]) if g["results"] else None
+            batch = []
+            bad = set()
             for lab in g["labels"]:
-                if lab not in seen:
-                    seen[lab] = parse_google_label(lab, date, origin, dest, url, max_stops)
-            good = [r for r in seen.values() if r]
-            if len(good) < len(seen) * 0.8:
-                last = f"only {len(good)}/{len(seen)} rows parsed (label format changed?)"
-                continue
-            if len(good) == len(seen) and (results is None or len(seen) >= results):
-                return good, {"rows": len(good), "results": results}
-            last = f"{len(good)} of {results or len(seen)} rows read"
-        good = [r for r in seen.values() if r]
-        if good and len(good) >= len(seen) * 0.8:
-            return good, {"rows": len(good), "results": results, "partial": last}
+                try:
+                    row = parse_google_label(lab, date, origin, dest, url, max_stops)
+                except ValueError:
+                    row = None
+                if row is None:
+                    bad.add(lab)
+                else:
+                    batch.append(row)
+            current = {match_key(r): r for r in dedupe(batch)}
+            if not bad and advertised is not None and len(current) >= advertised:
+                return list(current.values()), {"rows": len(current), "results": advertised}
+            seen.update(current)  # even an unavailable price supersedes the previous quote
+            unparsed.update(bad)
+            if advertised is not None:
+                results = max(results or 0, advertised)
+            if not unparsed and (results is None or len(seen) >= results):
+                return list(seen.values()), {"rows": len(seen), "results": results}
+            last = f"{len(seen)} of {results or len(seen) + len(unparsed)} rows read"
+        if seen:
+            return list(seen.values()), {"rows": len(seen), "results": results, "partial": last}
         raise RuntimeError(last)
 
     def api(self, date: str, origin: str, dest: str, **opts) -> dict:
@@ -621,11 +637,19 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
     offers: list[dict] = []
     unpriced: list[dict] = []
     cache: dict = {}
+    complete_reads: list[list] = []
 
     def alert(kind: str, cands: list[dict], coverage_ok: bool, ref_best: int | None = None) -> bool:
         """Returns True when an alert is still owed (re-check unknown, or the email failed), so the
         source is re-read on the next run instead of waiting for its normal schedule."""
         st = state.setdefault("alerts", {}).setdefault(kind, {"armed": True, "last": None})
+        if not st.get("armed", True):
+            sources = st.get("sources")
+            if sources:
+                coverage_ok = coverage_ok and all(desc in complete_reads for desc in sources)
+            elif kind != "hidden-city":
+                # Older checkpoints did not identify the source. Hidden-city tracks all six queries.
+                coverage_ok = False
         prices = [o["price"] for o in cands] + ([ref_best] if ref_best is not None else [])
         if not should_alert(st, min(prices) if prices else None, coverage_ok):
             return False
@@ -656,7 +680,8 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
         except Exception as e:  # noqa: BLE001
             errors.append(f"alert email failed: {e!r}")
             return True
-        st.update(armed=False, last=best["price"], at=now.isoformat(timespec="minutes"))
+        sources = [o["refetch"] for o in best.get("legs", [best])]
+        st.update(armed=False, last=best["price"], sources=sources, at=now.isoformat(timespec="minutes"))
         save_state(state)  # checkpoint right after the send
         status[f"alert:{kind}"] = f"sent ₹{best['price']:,}"
         return owed
@@ -666,24 +691,26 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
         rows: list[dict] = []
         complete = True
         for date in DATES:
+            google_status = f"google:{date}"
             try:
                 got, meta = fetch.google(date, ORIGIN, DEST, MAX_STOPS)
                 rows += got
-                if meta.get("partial"):
-                    complete = False
-                    status[f"google:{date}"] = f"partial ({meta['partial']})"
-                else:
-                    status[f"google:{date}"] = "ok"
+                if not meta.get("partial"):
+                    status[google_status] = "ok"
+                    complete_reads.append(["google", date, ORIGIN, DEST, MAX_STOPS])
+                    continue
+                status[google_status] = f"partial ({meta['partial']})"
             except Exception as e:  # noqa: BLE001 - every failure is reported, none is fatal
-                complete = False
-                status[f"google:{date}"] = f"FAIL {e}"
-                try:
-                    rows += refetch_rows(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"], fetch)
-                    status[f"api:{date}"] = "ok (fallback: first page only)"
-                except Exception as e2:  # noqa: BLE001
-                    status[f"api:{date}"] = f"FAIL {e2}"
-                    errors.append(f"No fares at all for {date}: google: {e}; fallback: {e2}")
-        in_window = dedupe([o for o in rows if time_ok(o, now)])
+                status[google_status] = f"FAIL {e}"
+            complete = False
+            try:
+                rows += refetch_rows(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"], fetch)
+                status[f"api:{date}"] = "ok (fallback: first page only)"
+            except Exception as e:  # noqa: BLE001
+                status[f"api:{date}"] = f"FAIL {e}"
+                if status[google_status].startswith("FAIL"):
+                    errors.append(f"No fares at all for {date}: {status[google_status]}; fallback: {e}")
+        in_window = dedupe([o for o in rows if time_ok(o, now)], by_source=True)
 
         # 2. Cleartrip: price what Google can't (Air India); its other in-window fares are candidates too
         ct_rows: list[dict] = []
@@ -698,12 +725,13 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                     status[f"cleartrip:{date}:{slot}"] = f"partial ({meta['partial']}), priced {n}"
                 else:
                     status[f"cleartrip:{date}:{slot}"] = f"ok, priced {n}"
+                    complete_reads.append(["cleartrip", date, slot])
             except Exception as e:  # noqa: BLE001
                 complete = False
                 status[f"cleartrip:{date}:{slot}"] = f"FAIL {e}"
         through = dedupe([o for o in in_window if o["price"] is not None] + [c for c in ct_rows if time_ok(c, now)],
                          by_source=True)
-        unpriced = [o for o in in_window if o["price"] is None]
+        unpriced = [o for o in dedupe(in_window) if o["price"] is None]
         offers += through
 
         # 3. Alert on one-ticket fares before any optional sweep can eat the time budget
@@ -722,13 +750,16 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                             try:
                                 got, meta = fetch.google(date, o, d)
                                 bucket += got
-                                ok = ok and not meta.get("partial")
+                                if meta.get("partial"):
+                                    ok = False
+                                else:
+                                    complete_reads.append(["google", date, o, d, None])
                             except Exception as e:  # noqa: BLE001
-                                try:  # nonstop legs fit on the structured provider's first page
+                                ok = False  # first-page fallback can find a pair but cannot prove coverage
+                                try:
                                     bucket += refetch_rows(["api", date, o, d, {"max_stops": 0}, "through"], fetch)
                                     status[f"self-transfer:{o}-{d}:{date}"] = f"google failed ({e}); api fallback ok"
                                 except Exception as e2:  # noqa: BLE001
-                                    ok = False
                                     status[f"self-transfer:{o}-{d}:{date}"] = f"FAIL {e}; fallback: {e2}"
                 pairs = pair_self_transfer(firsts, seconds, now)
                 offers += pairs
@@ -757,6 +788,7 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                 hc += found
                 found_by_q[q] = found
                 obs[q] = {"best": min((o["price"] for o in found), default=None), "at": now.isoformat(timespec="minutes")}
+                complete_reads.append(desc)
                 status[q] = "ok"
                 mark_sweep(state, q, True, now)
             except Exception as e:  # noqa: BLE001
@@ -767,6 +799,11 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
         if hc_ran:
             offers += hc
             status["hidden-city"] = f"{'ok' if hc_ok else 'partial'}, {hc_ran} queries, {len(hc)} found"
+            for date, final in queries:
+                q = f"hidden-city:{final}:{date}"
+                fail_at = state.get("sweeps", {}).get(q, {}).get("fail_at")
+                if q in obs and fail_at and parse_iso(obs[q]["at"]) < parse_iso(fail_at):
+                    obs.pop(q)
             all_seen = all(f"hidden-city:{f}:{d}" in obs for d, f in queries)
             ref = min((v["best"] for v in obs.values() if v.get("best") is not None), default=None)
             if alert("hidden-city", hc, coverage_ok=hc_ok and all_seen, ref_best=ref):

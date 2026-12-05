@@ -114,6 +114,25 @@ query; a partial Cleartrip read blocks re-arming; contradictory "+1 day" cards a
 state and the run record. Kept by design: partial reads exit 0 (health emails after 3 in a row instead
 of a red run on every Google blip); the fresh row is validated against the run's start time (under 15 min apart).
 
+## Codex code review, round 3, rulings
+
+Fixed, with tests: every candidate is re-checked and the cheapest confirmed fare is the one emailed
+(it had sent ₹16,900 while ₹15,500 confirmed in the same read); the email lists only re-confirmed
+alternatives; any unparsed Google row makes the read partial; rows are merged across Google retries;
+a flight missing from the structured provider's first page is "unknown"; a failed hidden-city query
+drops its old result and has its own health streak. Kept: SMTP accepts before the "sent" checkpoint (no
+idempotent sender; worst case is a duplicate email, never a lost one); an owed hidden-city alert re-runs
+every query that found a target fare; one airline can't leave BLR twice at the same minute, so dedupe
+ignores flight numbers. Also fixed after the second dry run: Cleartrip's compact cards (no connection
+airport) now price Google's unpriced rows, e.g. AI 22:00 Feb 7.
+
+## Dry runs (real data, no email)
+
+- 01:55 IST: Google priced IndiGo only; Cleartrip priced 5 Air India itineraries; hidden-city 0; 44 credits.
+- 02:08 IST: Google priced Air India too: AI 00:15 → 07:50 via DEL at ₹18,922 for 2, below IndiGo's ₹21,094.
+  Google's Air India prices come and go, which is why Cleartrip stays in the loop. Self-transfer 31 pairs,
+  best ₹23,646; hidden-city 0; 44 credits; 373 s.
+
 ## Operate
 
 - Run now: `gh workflow run watch.yml -R singhvi-keerthan/flight-watch`

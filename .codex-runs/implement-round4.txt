@@ -1,0 +1,22 @@
+Implemented all five round-4 fixes. The changes are uncommitted in [watch.py](/Users/keerthan.singhvi/flight-watch/watch.py) and [tests/test_watch.py](/Users/keerthan.singhvi/flight-watch/tests/test_watch.py).
+
+| Function | Change and regression coverage |
+|---|---|
+| `Live.google` | Retries count unique itineraries and replace earlier quotes. Two tests cover repricing and a complete recheck where the cheap fare rose or disappeared. |
+| `Live.google`, `run` | Partial reads retain readable fares and trigger the same-date API fallback. Two tests cover a failed fallback and an API fare that still qualifies after Google reprices. |
+| `same_itinerary`, `same_trip`, `fill_prices` | Cleartrip confirmation and price filling now match compact and detailed cards by the first flight number. One test covers both layout directions and conflicting known fields. |
+| `run`, `run.alert` | The alert checkpoint records the confirmed source, including both self-transfer legs. Two tests verify that a skipped Cleartrip slot or a first-page fallback on any leg blocks re-arming. |
+| `run` | Hidden-city observations older than their query’s latest failure cannot re-arm an alert. One test covers failure backoff and subsequent recovery. |
+
+All eight new regression tests failed against the original `watch.py` and passed with the fixes. Verification used offline provider replays and captured emails.
+
+```text
+Ran 71 tests in 0.071s
+
+OK
+```
+
+Older through and self-transfer checkpoints lack source descriptors. They can still alert on a confirmed new low, but cannot re-arm on an above-threshold read until a subsequent alert records its source.
+
+**QUESTIONS FOR KEERTHAN**  
+None.
