@@ -1,7 +1,7 @@
 # flight-watch
 
 Watches one trip, **Bengaluru (BLR) → Udaipur (UDR), one way, 2 adults**, and emails when the
-fare reaches **₹18,000 for both (₹9,000 each)**. It runs on GitHub Actions every 6 hours, so it
+fare reaches **₹18,000 for both (₹9,000 each)**. It runs on GitHub Actions 3 times a day (10:00, 16:00, 22:00 IST), so it
 keeps going while the Mac sleeps, and it stops checking after the trip window closes.
 
 ## Keerthan's rules (his words, 2026-12-06)
@@ -38,7 +38,7 @@ keeps going while the Mac sleeps, and it stops checking after the trip window cl
    A failed email isn't marked as sent, so the next run retries it.
 7. Appends a line to `data/history.jsonl` and commits `data/` back.
 
-Credits (from the first live runs: 14, 27, 42): about 8–14 per normal run (the 5-credit fallback kicks in when Google errors), plus the sweeps. At 4 runs a day, roughly 50–70/day, about 3–4.5k until Feb 8.
+Credits (from the first live runs: 14, 27, 42): about 8–14 per normal run (the 5-credit fallback kicks in when Google errors), plus the sweeps. At 3 runs a day, roughly 40–55/day, about 2.5–3.5k until Feb 8.
 
 ## Countering the asymmetry
 
@@ -94,7 +94,7 @@ Credits (from the first live runs: 14, 27, 42): about 8–14 per normal run (the
 
 ## My calls (Keerthan delegated setup/data; flip any of these)
 
-- GitHub Actions, every 6h at :23 UTC (was every 2h; Keerthan 2026-12-06: "I think the frequency is too high"). Not the Mac (it sleeps), not a Claude cloud task (tokens every run, results vary).
+- GitHub Actions, 3 runs a day at 10:00, 16:00, 22:00 IST (Keerthan 2026-12-06: "I won't be able to do anything anyway if it's in the night ... one at 10 am, probably one somewhere in the middle of the day, and one at 10 pm. Three are enough." 16:00 is my pick for the midday run). Was every 2h, then 6h. Not the Mac (it sleeps), not a Claude cloud task (tokens every run, results vary).
 - Firecrawl, not a free scraper on GitHub runners (their IPs get Google consent/captcha pages).
 - Self-transfer minimum gap 3h; hubs BOM and DEL, where today's in-window one-ticket connections go. HYD and JAI
   aren't swept (4 credits more per sweep each); Google's one-ticket list still includes any HYD connection.
