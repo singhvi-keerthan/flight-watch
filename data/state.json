@@ -13,6 +13,10 @@
    "last": null
   }
  },
+ "card_offers": {
+  "CTFKAXIS": true,
+  "HDFCREGALIACT": true
+ },
  "hc_obs": {
   "hidden-city:BOM:2027-02-07": {
    "at": "2026-12-06T02:52+05:30",
@@ -40,6 +44,14 @@
   }
  },
  "health": {
+  "card-offer:CTFKAXIS": {
+   "alerted": false,
+   "fails": 0
+  },
+  "card-offer:HDFCREGALIACT": {
+   "alerted": false,
+   "fails": 0
+  },
   "cleartrip:2027-02-07:8 PM - 12 AM": {
    "alerted": false,
    "fails": 0
@@ -55,12 +67,13 @@
   },
   "google:2027-02-07": {
    "alerted": false,
-   "fails": 1,
+   "fails": 0,
    "last_error": "FAIL Google: 'Oops, something went wrong'"
   },
   "google:2027-02-08": {
    "alerted": false,
-   "fails": 0
+   "fails": 1,
+   "last_error": "FAIL Google: 'Oops, something went wrong'"
   },
   "hidden-city:BOM:2027-02-07": {
    "alerted": false,
@@ -93,6 +106,12 @@
   }
  },
  "sweeps": {
+  "card-offer:CTFKAXIS": {
+   "ok_at": "2026-12-06T03:05+05:30"
+  },
+  "card-offer:HDFCREGALIACT": {
+   "ok_at": "2026-12-06T03:05+05:30"
+  },
   "hidden-city:BOM:2027-02-07": {
    "ok_at": "2026-12-06T02:52+05:30"
   },
