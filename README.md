@@ -24,14 +24,16 @@ keeps going while the Mac sleeps, and it stops checking after the trip window cl
    "View more flights" clicked (1 credit per date). If that fails 3 times, it falls back to Firecrawl's
    structured Google Flights provider (5 credits, first page only).
 2. **Cleartrip** for any in-window itinerary Google lists with no price (all Air India ones), one load
-   per date + take-off slot (1 credit, stealth proxy).
+   per date + take-off slot (1 credit, stealth proxy). Every in-window fare that load returns is a
+   candidate too, so a cheaper Cleartrip price for an IndiGo flight would also trigger ("ping if the price reaches").
 3. **Self-transfer** (every 11h): nonstop BLR→BOM/DEL plus BOM/DEL→UDR on both dates, as 2 separate tickets
    with a ≥ 3h gap and the same 10h total limit (8 credits).
 4. **Hidden-city** (every 6.5 days): tickets BLR→DEL/BOM/JAI whose first leg is BLR→UDR (6 × 5 credits).
 5. **Alert** per ticket type (one ticket / 2 separate tickets / hidden-city): when the best qualifying
-   fare is ≤ ₹17,000, re-check that exact itinerary at its source (falling through to the next-cheapest
-   if it's gone), email, then mark it sent. Email again only on a new low, or after the fare went
-   back above ₹17,000 and returns.
+   fare is ≤ ₹17,000, re-check the exact itinerary (same flights, stops, connection) at its source, each
+   source fetched once, every candidate tried in price order, email, then save "sent" immediately.
+   One-ticket fares are alerted before the optional sweeps run. Email again only when the *confirmed*
+   price is a new low, or after a complete read saw the fare back above ₹17,000 (an outage never re-arms).
 6. **Health**: on the 3rd failed run in a row of any source, one email; another when it recovers.
    A failed email isn't marked as sent, so the next run retries it.
 7. Appends a line to `data/history.jsonl` and commits `data/` back.
@@ -74,7 +76,8 @@ Credits: about 4 per run on average, plus the sweeps. Roughly 70/day, about 4.5k
 
 - GitHub Actions in a private repo, every 2h at :23 UTC. Not the Mac (it sleeps), not a Claude cloud task (tokens every run, results vary).
 - Firecrawl, not a free scraper on GitHub runners (their IPs get Google consent/captcha pages).
-- Self-transfer minimum gap 3h; hubs BOM and DEL (the only hubs with onward UDR flights in the window).
+- Self-transfer minimum gap 3h; hubs BOM and DEL, where today's in-window one-ticket connections go. HYD and JAI
+  aren't swept (4 credits more per sweep each); Google's one-ticket list still includes any HYD connection.
 - Dashboard group `unsorted` (the registry's convention for jobs Keerthan hasn't placed yet).
 
 ## Codex design review (2026-12-06), rulings
@@ -86,6 +89,18 @@ at a time, push retries, mark sent only after the email goes out; re-check the e
 through to the next; hidden-city on both dates; dropped "sum of legs as an upper bound"; asymmetry
 wording no longer claims personalization. Not built: a pending-alert queue with stable IDs (a failed send
 leaves the alert armed, so the next run sends it).
+
+## Codex code review, round 1 (2026-12-06), rulings
+
+All 10 accepted and fixed, each with a regression test: (1) an alert still owed resets the sweep
+timer; (2) every candidate checked, each source fetched once; (3) re-check matches flights, stops and
+connection, filter runs before dedupe, fresh row re-validated; (4) new-low judged on the confirmed price,
+outage doesn't re-arm; (5) partial Google reads retried, then reported as partial and counted in health;
+(6) one-ticket alert before sweeps, state saved right after a send, 15-minute run budget; (7) Cleartrip
+cards with dated arrivals ("9 Feb") parsed; (8) fallback legs re-checked with their original query;
+(9) hidden-city tracked per query with a 4h retry backoff; (10) workflow fails loudly if staging fails.
+Codex's one question (use Cleartrip's price when Google's is higher) was answered from Keerthan's rule:
+any readable price counts.
 
 ## Operate
 

@@ -286,6 +286,100 @@ class RunFlow(unittest.TestCase):
         self.assertEqual(fetch.calls, [])
 
 
+class RouteFetch(FakeFetch):
+    """google() answers by (date, origin, dest); api() returns an empty provider page."""
+    def __init__(self, routes, log=None, partial=()):
+        super().__init__([], log)
+        self.routes, self.partial = routes, set(partial)
+
+    def google(self, date, origin, dest, max_stops=None):
+        self.calls.append(("google", date, origin, dest))
+        meta = {"partial": "6 of 96 rows read"} if (date, origin, dest) in self.partial else {}
+        return list(self.routes.get((date, origin, dest), [])), meta
+
+    def api(self, date, origin, dest, **opts):
+        self.calls.append(("api", date, origin, dest))
+        return {"flights": [], "price_scope": "one_way_total", "query": {"currency": "INR"}}
+
+
+class RoundTwo(RunFlow):
+    def leg(self, o, d, dep, dur, price):
+        x = offer(dep, dur, price, stops=0)
+        x.update(origin=o, dest=d, via=[], refetch=["google", dep[:10], o, d, None])
+        return x
+
+    def test_self_transfer_whose_second_leg_leaves_after_8am_still_alerts(self):
+        st = self.state()
+        del st["sweeps"]["self-transfer"]
+        (w.DATA / "state.json").write_text(json.dumps(st))
+        a = self.leg("BLR", "BOM", "2027-02-08T03:15", 110, 9000)
+        b = self.leg("BOM", "UDR", "2027-02-08T08:05", 90, 7000)
+        fetch = RouteFetch({("2027-02-08", "BLR", "BOM"): [a], ("2027-02-08", "BOM", "UDR"): [b]})
+        sent = []
+        w.run(fetch, NOW, send=lambda s, b_: sent.append(s))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("₹16,000", sent[0])
+        self.assertIn("2 separate tickets", sent[0])
+
+    def test_vanished_cleartrip_quote_does_not_hide_google_quote(self):
+        g = offer("2027-02-08T01:00", 465, 16000)
+        ct = offer("2027-02-08T01:00", 465, 15000, source="cleartrip", refetch=["cleartrip", "2027-02-08", "12 AM - 8 AM"])
+        through = w.dedupe([g, ct], by_source=True)
+        self.assertEqual(sorted(o["price"] for o in through), [15000, 16000])
+
+    def test_failed_recheck_fetch_is_not_repeated_per_candidate(self):
+        class Flaky(FakeFetch):
+            n = 0
+
+            def google(self, date, origin, dest, max_stops=None):
+                Flaky.n += 1
+                if Flaky.n <= 2:
+                    rows = [offer(f"2027-02-08T0{i}:00", 300, 14000 + i) for i in range(1, 7)]
+                    return [r for r in rows if r["dep"][:10] == date], {}
+                raise RuntimeError("Google: 'Oops, something went wrong'")
+        sent = []
+        w.run(Flaky([]), NOW, send=lambda s, b: sent.append(s))
+        self.assertEqual(Flaky.n, 3)  # 2 searches + ONE failed re-check, not six
+        self.assertTrue(self.state()["alerts"]["through"]["armed"])  # still owed
+
+    def test_missing_from_partial_recheck_is_unknown_not_gone(self):
+        o = offer("2027-02-08T01:00", 465, 15000)
+        cache = {}
+        fetch = RouteFetch({}, partial=[("2027-02-08", "BLR", "UDR")])
+        with self.assertRaises(RuntimeError):
+            w.confirm(o, fetch, cache, NOW)
+
+    def test_recheck_success_clears_failure_streak(self):
+        self.skip_sweeps({"health": {"confirm:through": {"fails": 2, "alerted": False}}})
+        o = offer("2027-02-08T01:00", 465, 15000)
+        w.run(FakeFetch([[], [o], [o]]), NOW, send=lambda s, b: None)
+        self.assertEqual(self.state()["health"]["confirm:through"]["fails"], 0)
+
+    def test_hidden_city_rearms_from_all_six_latest_results(self):
+        st = self.state()
+        st["alerts"] = {"hidden-city": {"armed": False, "last": 15000}}
+        st["hc_obs"] = {f"hidden-city:{f}:{d}": {"best": None, "at": NOW.isoformat()}
+                        for d in w.DATES for f in w.HIDDEN_CITY_DESTS if (f, d) != ("DEL", "2027-02-07")}
+        st["sweeps"]["hidden-city:DEL:2027-02-07"] = {"ok_at": "2026-11-01T00:00+05:30"}
+        (w.DATA / "state.json").write_text(json.dumps(st))
+        w.run(RouteFetch({}), NOW, send=lambda s, b: None)
+        self.assertTrue(self.state()["alerts"]["hidden-city"]["armed"])
+
+    def test_crash_still_saves_state_and_fails_the_run(self):
+        class Bad(FakeFetch):
+            def google(self, *a, **k):
+                return [{"dep": "2027-02-08T01:00:00+05:30"}], {}  # missing fields -> KeyError in rules
+        self.assertEqual(w.run(Bad([]), NOW, send=lambda s, b: None), 1)
+        rec = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])
+        self.assertIn("coverage", self.state()["health"])
+        self.assertIn("status", rec)
+
+    def test_contradictory_plus_day_card_rejected(self):
+        text = "IndiGo\n6E 687\n06:40\nBengaluru\n2h 15m\nNon stop\n08:55\n+1 day\nUdaipur\n₹11,227\n/adult"
+        self.assertEqual(w.parse_cleartrip(text, "2027-02-08"), [])
+        self.assertEqual(len(w.parse_cleartrip(text.replace("+1 day\n", ""), "2027-02-08")), 1)
+
+
 class Api(unittest.TestCase):
     def test_api_rows_and_hidden_city_filter(self):
         d = json.loads((FX / "api_2027-02-08.json").read_text())

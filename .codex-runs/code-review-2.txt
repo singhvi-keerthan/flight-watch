@@ -1,0 +1,30 @@
+At HEAD `1305f48`, all 26 existing tests passed with in-memory storage. A separate replay found a **missed ₹16,000 self-transfer alert**. Line references below are in `watch.py` unless labeled otherwise.
+
+### Round 1
+
+| # | Verdict | Evidence at HEAD |
+|---|---|---|
+| 1 | PARTIAL | Hidden-city retries next run (722). Failed self-transfer delivery waits four hours (47, 567, 694), missing the next scheduled check. |
+| 2 | PARTIAL | Line 602 removes the three-candidate cap. Line 472 caches only successful fetches. |
+| 3 | PARTIAL | Lines 97–100 check stops, connection and available flight numbers. Line 648 filters first. Lines 477–478 still validate the original row against run-start time. |
+| 4 | PARTIAL | Line 611 enforces the confirmed new low. A partial Cleartrip read at 658 leaves `complete` true at 668, allowing a duplicate alert after a false reset. |
+| 5 | PARTIAL | Lines 397–405 retry short lists. Partial reads and confirmation failures count toward health (729–736), but can still exit zero (767). |
+| 6 | PARTIAL | Through alerts precede sweeps (668–671). SMTP acceptance still precedes the checkpoint (615–620). Failures persist only at 762. |
+| 7 | PARTIAL | Line 208 validates named dates. A contradictory `+1 day` bypassed that check in replay. |
+| 8 | FIXED | Lines 685 and 453 preserve and replay `max_stops=0`. |
+| 9 | PARTIAL | Hidden-city tracks each query (700–715), but delivery failure clears all six (722). Self-transfer retains one sweep timestamp (694). |
+| 10 | FIXED | `.github/workflows/watch.yml:41–42` skips an absent directory and propagates staging errors. |
+
+### New defects
+
+- **High · 462, 478.** A 03:15 BLR departure connecting at 08:05 qualified at ₹16,000, then failed confirmation because the onward leg departs after 08:00. Apply the departure window to the combined trip.
+- **High · 269, 663.** A ₹15,000 Cleartrip quote discards the same ₹16,000 Google itinerary. If Cleartrip reprices, Google never gets checked. Retain alternate sources and distinct flight numbers through confirmation.
+- **High · 472.** Twelve candidates sharing one failing query caused twelve refetches. Cache exceptions per query for the run.
+- **High · 379–405.** A retry timeout discarded six readable Google rows in replay. Accumulate readable rows across attempts and return them as partial after failure.
+- **High · 446–450, 624, 694.** Partial confirmation omitting a self-transfer leg records the sweep as successful for 11 hours. Propagate incomplete coverage and retry.
+- **High · 719.** Staggered hidden-city queries can stay out of sync indefinitely, suppressing same-price return alerts. Track above-threshold observations per query.
+- **Medium · 606, 729.** Successful confirmations never clear failure streaks. Record successful checks so recovery emails fire.
+
+### QUESTIONS FOR KEERTHAN
+
+Should an independently confirmed Cleartrip fare trigger when Google already prices the itinerary higher? HEAD enables this at line 663.
