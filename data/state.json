@@ -1,0 +1,46 @@
+{
+ "alerts": {
+  "self-transfer": {
+   "armed": true,
+   "last": null
+  },
+  "through": {
+   "armed": true,
+   "last": null
+  }
+ },
+ "hc_obs": {},
+ "health": {
+  "cleartrip:2027-02-07:8 PM - 12 AM": {
+   "alerted": false,
+   "fails": 0
+  },
+  "cleartrip:2027-02-08:12 AM - 8 AM": {
+   "alerted": false,
+   "fails": 1,
+   "last_error": "partial (21 of 22 cards read), priced 9"
+  },
+  "coverage": {
+   "alerted": false,
+   "fails": 0
+  },
+  "google:2027-02-07": {
+   "alerted": false,
+   "fails": 0
+  },
+  "google:2027-02-08": {
+   "alerted": false,
+   "fails": 0
+  },
+  "self-transfer": {
+   "alerted": false,
+   "fails": 1,
+   "last_error": "partial, 33 pairs"
+  }
+ },
+ "sweeps": {
+  "self-transfer": {
+   "fail_at": "2026-12-06T02:33+05:30"
+  }
+ }
+}
