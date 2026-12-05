@@ -14,6 +14,7 @@ import watch as w  # noqa: E402
 
 FX = HERE / "fixtures"
 NOW = dt.datetime(2026, 12, 6, 2, 0, tzinfo=w.IST)
+FEB8 = ["google", "2027-02-08", "BLR", "UDR", 1]
 
 
 def google_rows(date="2027-02-08"):
@@ -23,10 +24,12 @@ def google_rows(date="2027-02-08"):
 
 def offer(dep, dur, price=10000, stops=1, airline="IndiGo", kind="through", **kw):
     d = dt.datetime.fromisoformat(dep).replace(tzinfo=w.IST)
-    return {"source": "google", "kind": kind, "price": price, "airline": airline, "flights": None,
-            "dep": d.isoformat(), "arr": (d + dt.timedelta(minutes=dur)).isoformat(), "dur": dur,
-            "stops": stops, "via": ["Mumbai"] if stops else [], "lay": [], "origin": "BLR", "dest": "UDR",
-            "link": "https://g", "refetch": ["google", dep[:10], "BLR", "UDR"], **kw}
+    o = {"source": "google", "kind": kind, "price": price, "airline": airline, "flights": None,
+         "dep": d.isoformat(), "arr": (d + dt.timedelta(minutes=dur)).isoformat(), "dur": dur,
+         "stops": stops, "via": ["Mumbai"] * stops, "lay": [], "origin": "BLR", "dest": "UDR",
+         "link": "https://g", "refetch": ["google", dep[:10], "BLR", "UDR", 1]}
+    o.update(kw)
+    return o
 
 
 class GoogleLink(unittest.TestCase):
@@ -52,17 +55,24 @@ class ParseGoogle(unittest.TestCase):
 
 
 class ParseCleartrip(unittest.TestCase):
-    def test_layout_a_has_air_india_prices(self):
+    def test_layout_a_reads_every_card_including_dated_arrivals(self):
         rows = w.parse_cleartrip((FX / "cleartrip_A_2027-02-08.txt").read_text(), "2027-02-08")
-        self.assertGreaterEqual(len(rows), 20)
+        self.assertEqual(len(rows), 22)  # page says "22 of 55 flights"; one card shows "9 Feb"
         ai = [r for r in rows if r["flights"] == ["AI2758", "AI1771"]][0]
-        self.assertEqual((ai["price"], ai["dur"], ai["arr"][:16]), (24508, 455, "2027-02-08T07:50"))
-        self.assertEqual(ai["via"], ["DEL"])
+        self.assertEqual((ai["price"], ai["dur"], ai["arr"][:16], ai["via"]), (24508, 455, "2027-02-08T07:50", ["DEL"]))
+        self.assertTrue(any(r["arr"][:10] == "2027-02-09" for r in rows))
 
     def test_layout_b_overnight_arrival(self):
         rows = w.parse_cleartrip((FX / "cleartrip_B_2027-02-07.txt").read_text(), "2027-02-07")
         r = [x for x in rows if x["flights"] == ["AI2802"]][0]
         self.assertEqual((r["dep"][:16], r["arr"][:16], r["price"]), ("2027-02-07T21:00", "2027-02-08T07:50", 20658))
+
+    def test_fill_prices_matches_google_unpriced_row(self):
+        g = [r for r in google_rows() if r["price"] is None and r["dep"][11:16] == "00:15" and r["arr"][11:16] == "07:50"]
+        ct = w.parse_cleartrip((FX / "cleartrip_A_2027-02-08.txt").read_text(), "2027-02-08", slot="12 AM - 8 AM")
+        self.assertEqual(w.fill_prices(g, ct), 1)
+        self.assertEqual((g[0]["price"], g[0]["source"], g[0]["flights"]), (24508, "cleartrip", ["AI2758", "AI1771"]))
+        self.assertEqual(g[0]["refetch"], ["cleartrip", "2027-02-08", "12 AM - 8 AM"])
 
     def test_fill_prices_bridges_air_india_express_naming(self):
         g = [r for r in google_rows() if r["price"] is None and r["dep"][11:16] == "05:30" and r["arr"][11:16] == "12:00"]
@@ -70,12 +80,6 @@ class ParseCleartrip(unittest.TestCase):
         ct = w.parse_cleartrip((FX / "cleartrip_A_2027-02-08.txt").read_text(), "2027-02-08")
         self.assertEqual(w.fill_prices(g, ct), 1)
         self.assertEqual(g[0]["flights"], ["AI9547", "AI1737"])
-
-    def test_fill_prices_matches_google_unpriced_row(self):
-        g = [r for r in google_rows() if r["price"] is None and r["dep"][11:16] == "00:15" and r["arr"][11:16] == "07:50"]
-        ct = w.parse_cleartrip((FX / "cleartrip_A_2027-02-08.txt").read_text(), "2027-02-08")
-        self.assertEqual(w.fill_prices(g, ct), 1)
-        self.assertEqual((g[0]["price"], g[0]["source"], g[0]["flights"]), (24508, "cleartrip", ["AI2758", "AI1771"]))
 
 
 class Rules(unittest.TestCase):
@@ -105,18 +109,20 @@ class Rules(unittest.TestCase):
         self.assertIn(("00:15", "Air India", None), q)
         self.assertNotIn("09:55", [x[0] for x in q])
 
-    def test_dedupe_keeps_lowest_real_price(self):
+    def test_dedupe_keeps_lowest_real_price_and_separates_stops(self):
         a, b, c = offer("2027-02-08T01:00", 465, 21500), offer("2027-02-08T01:00", 465, 21094), offer("2027-02-08T01:00", 465, None)
         self.assertEqual([o["price"] for o in w.dedupe([c, a, b])], [21094])
+        two = offer("2027-02-08T01:00", 465, 9000, stops=2)
+        self.assertEqual(len(w.dedupe([two, b])), 2)
 
 
 class SelfTransfer(unittest.TestCase):
     def leg(self, o, d, dep, dur, price):
         x = offer(dep, dur, price, stops=0)
-        x.update(origin=o, dest=d)
+        x.update(origin=o, dest=d, refetch=["google", dep[:10], o, d, None])
         return x
 
-    def test_pairs_need_3h_gap_and_8h_total(self):
+    def test_pairs_need_3h_gap_and_10h_total(self):
         a = self.leg("BLR", "BOM", "2027-02-08T03:15", 110, 9000)          # lands 05:05
         ok = self.leg("BOM", "UDR", "2027-02-08T08:05", 90, 7000)          # 3h00 gap, 6h20 total
         tight = self.leg("BOM", "UDR", "2027-02-08T08:04", 90, 6000)       # 2h59 gap
@@ -135,22 +141,28 @@ class Alerts(unittest.TestCase):
         self.assertFalse(w.should_alert(st, 17000))   # same price, already told
         self.assertTrue(w.should_alert(st, 16500))    # new low
         st.update(last=16500)
-        self.assertFalse(w.should_alert(st, 18000))   # went back above -> re-armed
+        self.assertFalse(w.should_alert(st, None, coverage_ok=False))  # outage: no re-arm
+        self.assertFalse(st["armed"])
+        self.assertFalse(w.should_alert(st, 18000))   # went back above on a full read -> re-armed
         self.assertTrue(st["armed"])
         self.assertTrue(w.should_alert(st, 16500))    # reached again
 
 
 class FakeFetch:
-    """google() returns scripted rows; records calls."""
-    def __init__(self, rows_by_call):
-        self.rows_by_call, self.calls, self.fc = list(rows_by_call), [], None
+    """google() returns scripted rows per call (main route filtered to the asked date); logs calls."""
+    def __init__(self, rows_by_call, log=None):
+        self.rows_by_call, self.fc = list(rows_by_call), None
+        self.calls = log if log is not None else []
 
     def google(self, date, origin, dest, max_stops=None):
         self.calls.append(("google", date, origin, dest))
         rows = self.rows_by_call.pop(0) if self.rows_by_call else []
-        return [r for r in rows if r["dep"][:10] == date or (origin, dest) != ("BLR", "UDR")], {"rows": len(rows)}
+        if (origin, dest) == ("BLR", "UDR"):
+            rows = [r for r in rows if r["dep"][:10] == date or r.get("_any_date")]
+        return rows, {"rows": len(rows)}
 
     def api(self, *a, **k):
+        self.calls.append(("api",) + a)
         raise RuntimeError("api not scripted")
 
     def cleartrip(self, *a, **k):
@@ -159,38 +171,76 @@ class FakeFetch:
 
 class RunFlow(unittest.TestCase):
     def setUp(self):
-        os.environ["FW_DATA"] = tempfile.mkdtemp()
-        w.DATA = Path(os.environ["FW_DATA"])
-        (w.DATA).mkdir(parents=True, exist_ok=True)
-        # skip sweeps in these tests
-        (w.DATA / "state.json").write_text(json.dumps({"last_sweep": {"self-transfer": NOW.isoformat(), "hidden-city": NOW.isoformat()}}))
+        w.DATA = Path(tempfile.mkdtemp())
+        self.skip_sweeps()
 
-    def test_confirm_falls_through_to_next_candidate(self):
-        cheap, second = offer("2027-02-08T01:00", 465, 15000), offer("2027-02-08T03:15", 330, 16000)
-        # run: Feb 7 search, Feb 8 search, then confirm #1 (cheap gone), confirm #2 (still there)
-        fetch = FakeFetch([[], [cheap, second], [offer("2027-02-08T01:00", 465, 21000), second], [second]])
+    def skip_sweeps(self, extra=None):
+        sweeps = {"self-transfer": {"ok_at": NOW.isoformat()}}
+        for d in w.DATES:
+            for f in w.HIDDEN_CITY_DESTS:
+                sweeps[f"hidden-city:{f}:{d}"] = {"ok_at": NOW.isoformat()}
+        (w.DATA / "state.json").write_text(json.dumps({"sweeps": sweeps, **(extra or {})}))
+
+    def state(self):
+        return json.loads((w.DATA / "state.json").read_text())
+
+    def test_confirm_checks_every_candidate_with_one_fetch(self):
+        c = [offer(f"2027-02-08T0{i}:00", 300, 14000 + i * 500) for i in range(1, 5)]
+        gone = [dict(x, price=21000) for x in c[:3]]
+        fetch = FakeFetch([[], c, gone + [c[3]]])
         sent = []
-        rc = w.run(fetch, NOW, send=lambda s, b: sent.append((s, b)))
-        self.assertEqual(rc, 0)
+        self.assertEqual(w.run(fetch, NOW, send=lambda s, b: sent.append(s)), 0)
         self.assertEqual(len(sent), 1)
-        self.assertIn("₹16,000", sent[0][0])
-        st = json.loads((w.DATA / "state.json").read_text())["alerts"]["through"]
-        self.assertEqual((st["armed"], st["last"]), (False, 16000))
+        self.assertIn("₹16,000", sent[0])                               # the 4th candidate
+        self.assertEqual(len([x for x in fetch.calls if x[1] == "2027-02-08"]), 2)  # search + ONE re-check
+
+    def test_new_low_judged_on_confirmed_price(self):
+        self.skip_sweeps({"alerts": {"through": {"armed": False, "last": 16000}}})
+        o = offer("2027-02-08T01:00", 465, 15000)
+        fetch = FakeFetch([[], [o], [dict(o, price=16500)]])
+        sent = []
+        w.run(fetch, NOW, send=lambda s, b: sent.append(s))
+        self.assertEqual(sent, [])
+        self.assertEqual(self.state()["alerts"]["through"]["last"], 16000)
+
+    def test_outage_does_not_rearm(self):
+        self.skip_sweeps({"alerts": {"through": {"armed": False, "last": 16000}}})
+
+        class Broken(FakeFetch):
+            def google(self, *a, **k):
+                raise RuntimeError("Google: 'Oops, something went wrong'")
+        self.assertEqual(w.run(Broken([]), NOW, send=lambda s, b: None), 1)
+        self.assertFalse(self.state()["alerts"]["through"]["armed"])
+
+    def test_two_stop_replacement_does_not_confirm(self):
+        o = offer("2027-02-08T01:00", 465, 15000)
+        fetch = FakeFetch([[], [o], [dict(o, stops=2, via=["Mumbai", "Pune"])]])
+        sent = []
+        w.run(fetch, NOW, send=lambda s, b: sent.append(s))
+        self.assertEqual(sent, [])
 
     def test_failed_email_does_not_mark_alerted(self):
         o = offer("2027-02-08T01:00", 465, 15000)
-        fetch = FakeFetch([[], [o], [o]])
+
         def boom(s, b):
             raise OSError("smtp down")
-        rc = w.run(fetch, NOW, send=boom)
-        self.assertEqual(rc, 1)
-        st = json.loads((w.DATA / "state.json").read_text())["alerts"]["through"]
-        self.assertTrue(st["armed"])
+        self.assertEqual(w.run(FakeFetch([[], [o], [o]]), NOW, send=boom), 1)
+        self.assertTrue(self.state()["alerts"]["through"]["armed"])
+
+    def test_through_alert_goes_out_before_sweeps(self):
+        (w.DATA / "state.json").write_text("{}")  # every sweep due
+        o = offer("2027-02-08T01:00", 465, 15000)
+        log = []
+        fetch = FakeFetch([[], [o], [o]], log)
+        w.run(fetch, NOW, send=lambda s, b: log.append(("SEND", s)))
+        sends = [i for i, x in enumerate(log) if x[0] == "SEND"]
+        legs = [i for i, x in enumerate(log) if x[0] == "google" and (x[2], x[3]) != ("BLR", "UDR")]
+        self.assertTrue(sends and legs and sends[0] < legs[0])
+        self.assertFalse(self.state()["alerts"]["through"]["armed"])
 
     def test_no_alert_above_threshold_and_history_written(self):
-        fetch = FakeFetch([[], [offer("2027-02-08T01:00", 465, 21094)]])
         sent = []
-        w.run(fetch, NOW, send=lambda s, b: sent.append(s))
+        w.run(FakeFetch([[], [offer("2027-02-08T01:00", 465, 21094)]]), NOW, send=lambda s, b: sent.append(s))
         self.assertEqual(sent, [])
         rec = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])
         self.assertEqual(rec["best"]["through"]["price"], 21094)
@@ -208,6 +258,27 @@ class RunFlow(unittest.TestCase):
         self.assertEqual(len([s for s in sent[n:] if "google:2027-02-07 failing" in s]), 0)  # once per streak
         w.run(FakeFetch([[], []]), NOW, send=lambda s, b: sent.append(s))
         self.assertTrue(any("google:2027-02-07 working again" in s for s in sent))
+
+    def test_partial_google_read_counts_against_health(self):
+        class Partial(FakeFetch):
+            def google(self, date, origin, dest, max_stops=None):
+                return [], {"rows": 6, "partial": "6 of 96 rows read"}
+        w.run(Partial([]), NOW, send=lambda s, b: None)
+        st = self.state()
+        self.assertEqual(st["health"]["google:2027-02-08"]["fails"], 1)
+
+    def test_failed_hidden_city_query_retries_alone_after_backoff(self):
+        st = json.loads((w.DATA / "state.json").read_text())
+        st["sweeps"]["hidden-city:DEL:2027-02-07"] = {"ok_at": "2026-11-01T00:00+05:30"}  # only this one due
+        (w.DATA / "state.json").write_text(json.dumps(st))
+        log = []
+        w.run(FakeFetch([[], []], log), NOW, send=lambda s, b: None)
+        self.assertEqual([x for x in log if x[0] == "api"], [("api", "2027-02-07", "BLR", "DEL")])
+        log.clear()
+        w.run(FakeFetch([[], []], log), NOW + dt.timedelta(hours=2), send=lambda s, b: None)
+        self.assertEqual([x for x in log if x[0] == "api"], [])  # backing off, not re-run every 2h
+        w.run(FakeFetch([[], []], log), NOW + dt.timedelta(hours=5), send=lambda s, b: None)
+        self.assertEqual(len([x for x in log if x[0] == "api"]), 1)
 
     def test_after_trip_window_does_nothing(self):
         fetch = FakeFetch([])

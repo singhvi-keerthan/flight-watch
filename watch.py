@@ -2,11 +2,11 @@
 """flight-watch: one-trip fare watcher, BLR -> UDR, 2 adults. README.md has the rules and the why.
 
 Sources (all through Firecrawl, so no search ever runs from Keerthan's browser or account):
-  google      Google Flights full list ("View more flights" clicked), 1 credit per date
+  google      Google Flights full list ("View more flights" clicked), 1 credit per load
   api         Firecrawl's structured Google Flights provider (first page only), 5 credits;
               fallback when `google` fails, and the hidden-city search
-  cleartrip   Cleartrip results, 1 credit per load; only to price itineraries Google lists
-              without a price (Air India)
+  cleartrip   Cleartrip results, 1 credit per load; loaded to price itineraries Google lists
+              without a price (Air India). Every in-window Cleartrip fare it returns is a candidate too.
 Stdlib only. DRY_RUN=1 prints emails instead of sending them.
 """
 from __future__ import annotations
@@ -44,16 +44,17 @@ MIN_SELF_TRANSFER_MIN = 180
 HIDDEN_CITY_DESTS = ["DEL", "BOM", "JAI"]
 SELF_TRANSFER_EVERY_H = 11
 HIDDEN_CITY_EVERY_H = 156   # 6.5 days
+RETRY_FAILED_SWEEP_H = 4
 FAIL_ALERT_AFTER = 3
-MAX_CONFIRM_TRIES = 3
+RUN_BUDGET_S = 15 * 60      # workflow timeout is 20 min; leave room to save and commit
+SWEEP_START_BY_S = 7 * 60   # don't start optional sweeps after this
 
 CITY = {"BLR": "Bengaluru", "UDR": "Udaipur"}
+CITY_CODE = {"Mumbai": "BOM", "New Delhi": "DEL", "Delhi": "DEL", "Hyderabad": "HYD", "Jaipur": "JAI",
+             "Ahmedabad": "AMD", "Chennai": "MAA", "Kolkata": "CCU", "Pune": "PNQ", "Goa": "GOI",
+             "Indore": "IDR", "Lucknow": "LKO", "Bengaluru": "BLR", "Udaipur": "UDR"}
 FIRECRAWL = "https://api.firecrawl.dev/v2/scrape"
-KIND_LABEL = {
-    "through": "one ticket",
-    "self-transfer": "2 separate tickets",
-    "hidden-city": "hidden-city ticket",
-}
+KIND_LABEL = {"through": "one ticket", "self-transfer": "2 separate tickets", "hidden-city": "hidden-city ticket"}
 
 
 # ---------------------------------------------------------------- helpers
@@ -75,16 +76,28 @@ def fmt_dur(m: int) -> str:
 
 
 def primary_airline(airline: str) -> str:
-    return re.split(r",| and ", airline)[0].strip()
-
-
-def key(o: dict) -> str:
-    return f"{primary_airline(o['airline'])}|{o['dep']}|{o['arr']}"
+    return re.split(r",| and | \+ ", airline)[0].strip()
 
 
 def parse_iso(s: str) -> dt.datetime:
     d = dt.datetime.fromisoformat(s)
     return d if d.tzinfo else d.replace(tzinfo=IST)
+
+
+def via_codes(o: dict) -> tuple:
+    return tuple(CITY_CODE.get(v, v) for v in o.get("via") or [])
+
+
+def match_key(o: dict) -> str:
+    """Same itinerary across sources: airline group, times, stops, connection airport.
+    Google says 'Air India Express and Air India' and 'New Delhi' where Cleartrip says 'Air India' and 'DEL'."""
+    return f"{primary_airline(o['airline']).replace(' Express', '')}|{o['dep']}|{o['arr']}|{o['stops']}|{','.join(via_codes(o))}"
+
+
+def same_itinerary(a: dict, b: dict) -> bool:
+    if match_key(a) != match_key(b):
+        return False
+    return not (a.get("flights") and b.get("flights")) or a["flights"] == b["flights"]
 
 
 # ---------------------------------------------------------------- Google Flights link
@@ -141,55 +154,58 @@ def _g_dt(day: str, clock: str, search_date: str) -> dt.datetime:
     return d
 
 
-def parse_google_label(label: str, search_date: str, origin: str, dest: str, link: str) -> dict | None:
+def parse_google_label(label: str, search_date: str, origin: str, dest: str, link: str,
+                       max_stops: int | None = MAX_STOPS) -> dict | None:
     s = re.sub(r"[\u202f\u00a0]", " ", label).strip()
     m = G_RE.match(s)
     if not m:
         return None
     price, stops_txt, nstops, airline, _, dep_t, dep_d, _, arr_t, arr_d, dur, rest = m.groups()
     lays = LAY_RE.findall(rest)
+    stops = 0 if stops_txt == "Nonstop" else int(nstops)
     return {
         "source": "google", "kind": "through",
         "price": int(price.replace(",", "")) if price else None,
-        "airline": airline.strip(),
-        "flights": None,
+        "airline": airline.strip(), "flights": None,
         "dep": _g_dt(dep_d, dep_t, search_date).isoformat(),
         "arr": _g_dt(arr_d, arr_t, search_date).isoformat(),
-        "dur": dur_min(dur),
-        "stops": 0 if stops_txt == "Nonstop" else int(nstops),
-        "via": [c.strip() for _, _, c in lays],
-        "lay": [dur_min(d) for d, _, _ in lays],
+        "dur": dur_min(dur), "stops": stops,
+        "via": [c.strip() for _, _, c in lays], "lay": [dur_min(d) for d, _, _ in lays],
         "origin": origin, "dest": dest, "link": link,
-        "refetch": ["google", search_date, origin, dest],
+        "refetch": ["google", search_date, origin, dest, max_stops],
     }
 
 
 _AIRLINES = r"(IndiGo|Air India Express|Air India|SpiceJet|Akasa Air|Alliance Air|Star Air|Fly91)"
 _DUR = r"(\d+h(?: \d+m)?|\d+m)"
-CT_A = re.compile(  # "IndiGo / 6E 5205, 6E 6794 / 03:15 / Bengaluru / 5h 30m / 1 stop at BOM / 08:45 / Udaipur / ₹10,652 / /adult"
-    _AIRLINES + r"\n((?:[0-9A-Z]{2} \d+)(?:, [0-9A-Z]{2} \d+)*)\n(\d\d:\d\d)\n{o}\n" + _DUR +
-    r"\n(Non stop|\d stops?(?: at [A-Z]{3}(?:, [A-Z]{3})*)?)\n(\d\d:\d\d)\n(?:\+\d days?\n)?{d}\n₹([\d,]+)\n/adult", )
-CT_B = re.compile(  # "Air India / AI-2802 / 21:00 / 10h 50m / 1 stop / 07:50 / ₹10,329 / /Adult"
-    _AIRLINES + r"\n([0-9A-Z]{2}-\d+)\n(\d\d:\d\d)\n" + _DUR +
-    r"\n(Non stop|\d stops?)\n(\d\d:\d\d)\n(?:\+\d days?\n)?₹([\d,]+)\n/adult", re.I)
+_ARRDATE = r"(?:(\+\d days?|\d{1,2} [A-Z][a-z]{2})\n)?"
+# Layout A: "IndiGo / 6E 5205, 6E 6794 / 03:15 / Bengaluru / 5h 30m / 1 stop at BOM / 08:45 / [9 Feb] / Udaipur / ₹10,652 / /adult"
+CT_A = (_AIRLINES + r"\n((?:[0-9A-Z]{2} \d+)(?:, [0-9A-Z]{2} \d+)*)\n(\d\d:\d\d)\n{o}\n" + _DUR +
+        r"\n(Non stop|\d stops?(?: at [A-Z]{3}(?:, [A-Z]{3})*)?)\n(\d\d:\d\d)\n" + _ARRDATE + r"{d}\n₹([\d,]+)\n/adult")
+# Layout B: "Air India / AI-2802 / 21:00 / 10h 50m / 1 stop / 07:50 / [+1 day] / ₹10,329 / /Adult"
+CT_B = re.compile(_AIRLINES + r"\n([0-9A-Z]{2}-\d+)\n(\d\d:\d\d)\n" + _DUR +
+                  r"\n(Non stop|\d stops?)\n(\d\d:\d\d)\n" + _ARRDATE + r"₹([\d,]+)\n/adult", re.I)
 
 
-def parse_cleartrip(text: str, date: str, origin: str = ORIGIN, dest: str = DEST, link: str = "") -> list[dict]:
+def parse_cleartrip(text: str, date: str, origin: str = ORIGIN, dest: str = DEST, link: str = "",
+                    slot: str | None = None) -> list[dict]:
     t = "\n".join(line.strip() for line in text.split("\n") if line.strip())
-    pat_a = re.compile(CT_A.pattern.replace("{o}", re.escape(CITY[origin])).replace("{d}", re.escape(CITY[dest])), re.I)
-    out, seen = [], set()
+    pat_a = re.compile(CT_A.replace("{o}", re.escape(CITY[origin])).replace("{d}", re.escape(CITY[dest])), re.I)
+    cards = []
     for m in pat_a.finditer(t):
-        airline, fl, dep, dur, stops, arr, price = m.groups()
-        out.append((airline, [f.replace(" ", "") for f in fl.split(", ")], dep, dur, stops, arr, price))
+        airline, fl, dep, dur, stops, arr, arrdate, price = m.groups()
+        cards.append((airline, [f.replace(" ", "") for f in fl.split(", ")], dep, dur, stops, arr, arrdate, price))
     for m in CT_B.finditer(t):
-        airline, fl, dep, dur, stops, arr, price = m.groups()
-        out.append((airline, [fl.replace("-", "")], dep, dur, stops, arr, price))
-    offers = []
-    for airline, fl, dep, dur, stops, arr, price in out:
+        airline, fl, dep, dur, stops, arr, arrdate, price = m.groups()
+        cards.append((airline, [fl.replace("-", "")], dep, dur, stops, arr, arrdate, price))
+    offers, seen = [], set()
+    for airline, fl, dep, dur, stops, arr, arrdate, price in cards:
         d0 = dt.datetime.fromisoformat(f"{date}T{dep}").replace(tzinfo=IST)
         minutes = dur_min(dur)
         a = d0 + dt.timedelta(minutes=minutes)
         if a.strftime("%H:%M") != arr:  # card arrival must match departure + duration
+            continue
+        if arrdate and arrdate[0].isdigit() and a.strftime("%-d %b") != arrdate:
             continue
         k = (airline, tuple(fl), dep, arr, price)
         if k in seen:
@@ -203,13 +219,14 @@ def parse_cleartrip(text: str, date: str, origin: str = ORIGIN, dest: str = DEST
             "dep": d0.isoformat(), "arr": a.isoformat(), "dur": minutes,
             "stops": 0 if stops.lower() == "non stop" else int(stops[0]),
             "via": via, "lay": [], "origin": origin, "dest": dest, "link": link or cleartrip_url(date, origin, dest),
+            "refetch": ["cleartrip", date, slot],
         })
     return offers
 
 
-def offers_from_api(data: dict, kind: str = "through") -> list[dict]:
+def offers_from_api(data: dict, kind: str = "through", refetch: list | None = None) -> list[dict]:
     """Structured provider rows -> offers. kind='hidden-city' keeps only tickets whose FIRST
-    segment is ORIGIN->DEST, and treats that segment as the trip."""
+    segment is ORIGIN->DEST and that continue beyond it, and treats that segment as the trip."""
     out = []
     for f in data.get("flights") or []:
         segs = f.get("segments") or []
@@ -220,18 +237,18 @@ def offers_from_api(data: dict, kind: str = "through") -> list[dict]:
             s0 = segs[0]
             if s0.get("origin") != ORIGIN or s0.get("destination") != DEST or len(segs) < 2:
                 continue
-            dep, arr, dur, stops = s0["departure_local"], s0["arrival_local"], s0["duration_minutes"], 0
-            via = []
+            dep, arr, dur, stops, via = s0["departure_local"], s0["arrival_local"], s0["duration_minutes"], 0, []
+            final = segs[-1]["destination"]
         else:
             dep, arr, dur = segs[0]["departure_local"], segs[-1]["arrival_local"], f["duration_minutes"]
-            stops, via = f.get("stops", len(segs) - 1), [s["destination"] for s in segs[:-1]]
+            stops, via, final = f.get("stops", len(segs) - 1), [s["destination"] for s in segs[:-1]], None
         out.append({
             "source": "api", "kind": kind, "price": int(price) if price is not None else None,
             "airline": ", ".join(dict.fromkeys(s.get("airline_name") or s.get("airline") for s in segs)),
             "flights": [f"{s['airline']}{s['flight_number']}" for s in segs],
             "dep": parse_iso(dep).isoformat(), "arr": parse_iso(arr).isoformat(), "dur": dur,
             "stops": stops, "via": via, "lay": [], "origin": segs[0]["origin"], "dest": segs[-1]["destination"],
-            "link": data.get("search_url", ""),
+            "link": data.get("search_url", ""), "final_dest": final, "refetch": refetch,
         })
     return out
 
@@ -245,10 +262,11 @@ def time_ok(o: dict, now: dt.datetime) -> bool:
 
 
 def dedupe(offers: list[dict]) -> list[dict]:
-    """Same itinerary seen in both date searches (or twice in one) -> keep the lowest real price."""
+    """Same itinerary seen twice (both date searches, Google + Cleartrip) -> keep the lowest real price.
+    Call it only on offers that already passed time_ok, so an ineligible row can't shadow an eligible one."""
     best: dict[str, dict] = {}
     for o in offers:
-        k = key(o)
+        k = match_key(o)
         cur = best.get(k)
         if cur is None or (o["price"] is not None and (cur["price"] is None or o["price"] < cur["price"])):
             best[k] = o
@@ -261,24 +279,14 @@ def slot_of(o: dict) -> str:
         0 if h < 8 else 1 if h < 12 else 2 if h < 16 else 3 if h < 20 else 4]
 
 
-def _match_key(o: dict) -> str:
-    """Airline group + times. Google says 'Air India Express and Air India' where Cleartrip says 'Air India'."""
-    return f"{primary_airline(o['airline']).replace(' Express', '')}|{o['dep']}|{o['arr']}"
-
-
 def fill_prices(unpriced: list[dict], ct_offers: list[dict]) -> int:
-    """Give Google's price-less itineraries the Cleartrip price for the same airline group + times."""
-    by_key = {}
-    for c in ct_offers:
-        k = _match_key(c)
-        if k not in by_key or c["price"] < by_key[k]["price"]:
-            by_key[k] = c
+    """Give Google's price-less itineraries the Cleartrip price for the same itinerary."""
     n = 0
     for o in unpriced:
-        c = by_key.get(_match_key(o))
-        if c:
-            o.update(price=c["price"], source="cleartrip", flights=c["flights"], link=c["link"],
-                     refetch=["cleartrip", o["dep"][:10], slot_of(o)])
+        same = [c for c in ct_offers if match_key(c) == match_key(o)]
+        if same:
+            c = min(same, key=lambda x: x["price"])
+            o.update(price=c["price"], source="cleartrip", flights=c["flights"], link=c["link"], refetch=c["refetch"])
             n += 1
     return n
 
@@ -293,23 +301,24 @@ def pair_self_transfer(first_legs: list[dict], second_legs: list[dict], now: dt.
                 continue
             a_dep, a_arr, b_dep, b_arr = (parse_iso(x) for x in (a["dep"], a["arr"], b["dep"], b["arr"]))
             gap = (b_dep - a_arr).total_seconds() / 60
-            total = (b_arr - a_dep).total_seconds() / 60
             if gap < MIN_SELF_TRANSFER_MIN:
                 continue
-            o = {"source": "google", "kind": "self-transfer", "price": a["price"] + b["price"],
+            o = {"source": a["source"], "kind": "self-transfer", "price": a["price"] + b["price"],
                  "airline": f"{a['airline']} + {b['airline']}", "flights": None,
-                 "dep": a["dep"], "arr": b["arr"], "dur": int(total), "stops": 1, "via": [a["dest"]],
-                 "lay": [int(gap)], "origin": a["origin"], "dest": b["dest"], "link": a["link"],
-                 "legs": [a, b]}
+                 "dep": a["dep"], "arr": b["arr"], "dur": int((b_arr - a_dep).total_seconds() / 60),
+                 "stops": 1, "via": [a["dest"]], "lay": [int(gap)], "origin": a["origin"], "dest": b["dest"],
+                 "link": a["link"], "legs": [a, b]}
             if time_ok(o, now):
                 pairs.append(o)
     return pairs
 
 
-def should_alert(st: dict, best_price: int | None) -> bool:
-    """Ping when the price reaches the target; again only on a new low, or after it went back above."""
+def should_alert(st: dict, best_price: int | None, coverage_ok: bool = True) -> bool:
+    """Ping when the price reaches the target; again only on a new low, or after it went back above.
+    Re-arm only on a complete read: an outage that sees no prices must not re-arm."""
     if best_price is None or best_price > THRESHOLD:
-        st["armed"] = True
+        if coverage_ok:
+            st["armed"] = True
         return False
     return st.get("armed", True) or (st.get("last") is not None and best_price < st["last"])
 
@@ -317,11 +326,13 @@ def should_alert(st: dict, best_price: int | None) -> bool:
 # ---------------------------------------------------------------- live fetching
 class Firecrawl:
     def __init__(self, key: str):
-        self.key, self.credits = key, 0
+        self.key, self.credits, self.deadline = key, 0, None
 
-    def call(self, body: dict, timeout: int = 150) -> dict:
+    def call(self, body: dict, timeout: int = 120) -> dict:
         last = "unknown"
         for attempt in range(2):
+            if self.deadline and time.monotonic() > self.deadline:
+                raise RuntimeError("run time budget used up")
             req = urllib.request.Request(FIRECRAWL, data=json.dumps(body).encode(), headers={
                 "Authorization": f"Bearer {self.key}", "Content-Type": "application/json"})
             try:
@@ -334,10 +345,12 @@ class Firecrawl:
                 last = str(d.get("error"))[:300]
             except urllib.error.HTTPError as e:
                 last = f"HTTP {e.code}: {e.read()[:300]!r}"
+                if e.code in (401, 402, 403):
+                    break  # bad key / out of credits: retrying won't help
             except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
                 last = repr(e)[:300]
             time.sleep(8)
-        raise RuntimeError(f"Firecrawl failed twice: {last}")
+        raise RuntimeError(f"Firecrawl: {last}")
 
 
 G_CLICK = r"""(()=>{const els=[...document.querySelectorAll('*')].filter(e=>/^\s*View more flights\s*$/i.test(e.textContent||'')&&e.offsetParent!==null);if(!els.length)return 'none';const t=els[els.length-1];(t.closest('button,[role=button],[jsaction]')||t).click();return 'clicked'})()"""
@@ -350,6 +363,8 @@ class Live:
         self.fc = fc
 
     def google(self, date: str, origin: str, dest: str, max_stops: int | None = None):
+        """Full Google list. Returns (rows, meta); meta['partial'] is set when fewer rows than Google
+        advertises could be read after all attempts (the readable rows are still returned)."""
         url = google_url(date, origin, dest, max_stops)
         body = {"url": url, "formats": ["links"], "onlyMainContent": True, "maxAge": 0,
                 "location": {"country": "IN", "languages": ["en-IN"]},
@@ -357,7 +372,7 @@ class Live:
                             {"type": "executeJavascript", "script": G_CLICK},
                             {"type": "wait", "milliseconds": 7000},
                             {"type": "executeJavascript", "script": G_GRAB}]}
-        last = ""
+        last, best = "", None
         for attempt in range(3):  # Google intermittently serves "Oops, something went wrong"
             if attempt:
                 time.sleep(10)
@@ -372,16 +387,22 @@ class Live:
             if not g["labels"]:
                 last = "Google listed no flights" if g["none"] else "no flight rows found (page changed?)"
                 continue
-            rows = [parse_google_label(lab, date, origin, dest, url) for lab in g["labels"]]
+            rows = [parse_google_label(lab, date, origin, dest, url, max_stops) for lab in g["labels"]]
             good = [r for r in rows if r]
             if len(good) < len(rows) * 0.8:
                 last = f"only {len(good)}/{len(rows)} rows parsed (label format changed?)"
                 continue
             results = int(g["results"]) if g["results"] else None
-            meta = {"rows": len(good), "results": results, "expanded": js[0]["value"] == "clicked"}
+            meta = {"rows": len(good), "results": results}
             if results and len(rows) < results:
-                meta["partial"] = f"{len(rows)} of {results} rows"
+                meta["partial"] = f"{len(rows)} of {results} rows read"
+                last = meta["partial"]
+                if best is None or len(good) > len(best[0]):
+                    best = (good, meta)
+                continue
             return good, meta
+        if best:
+            return best
         raise RuntimeError(last)
 
     def api(self, date: str, origin: str, dest: str, **opts) -> dict:
@@ -410,7 +431,7 @@ class Live:
             raise RuntimeError(f"Cleartrip time filter not applied ({js[0]['value'] if js else 'no script result'})")
         text = js[-1]["value"]
         m = re.search(r"(\d+)\s*of (\d+) flights", text)
-        offers = parse_cleartrip(text, date, link=url)
+        offers = parse_cleartrip(text, date, link=url, slot=slot)
         if not m or not offers:
             raise RuntimeError("Cleartrip results not readable (blocked or page changed)")
         meta = {"shown": int(m.group(1)), "rows": len(offers)}
@@ -419,39 +440,51 @@ class Live:
         return offers, meta
 
 
+def refetch_rows(desc: list, fetch) -> list[dict]:
+    src = desc[0]
+    if src == "google":
+        rows, _ = fetch.google(*desc[1:5])
+        return rows
+    if src == "cleartrip":
+        rows, _ = fetch.cleartrip(desc[1], desc[2])
+        return rows
+    if src == "api":
+        _, date, origin, dest, opts, kind = desc
+        return offers_from_api(fetch.api(date, origin, dest, **opts), kind, desc)
+    raise ValueError(f"unknown source {src}")
+
+
 # ---------------------------------------------------------------- confirm, email
-def confirm(o: dict, fetch) -> dict | None:
-    """Re-read the offer at its source; return it with the fresh price, or None."""
+def confirm(o: dict, fetch, cache: dict, now: dt.datetime) -> dict | None:
+    """Re-read the exact itinerary at its source (each source fetched once per run via `cache`);
+    return it with the fresh price if it still exists and still meets the rules, else None."""
     if o["kind"] == "self-transfer":
-        fresh = [confirm(leg, fetch) for leg in o["legs"]]
-        if all(fresh):
-            return {**o, "price": fresh[0]["price"] + fresh[1]["price"], "legs": fresh}
+        fresh = [confirm(leg, fetch, cache, now) for leg in o["legs"]]
+        if not all(fresh):
+            return None
+        out = {**o, "price": fresh[0]["price"] + fresh[1]["price"], "legs": fresh, "seen": fresh[0]["seen"]}
+        return out if time_ok(out, now) else None
+    desc = o.get("refetch")
+    if not desc:
         return None
-    if o["kind"] == "hidden-city":
-        d = fetch.api(o["dep"][:10], ORIGIN, o["final_dest"], max_stops=1,
-                      connecting_airports={"include": [DEST]})
-        rows = offers_from_api(d, "hidden-city")
-    elif o.get("refetch", [None])[0] == "cleartrip":
-        rows, _ = fetch.cleartrip(o["refetch"][1], o["refetch"][2])
-    elif o.get("refetch", [None])[0] == "google":
-        _, date, origin, dest = o["refetch"]
-        rows, _ = fetch.google(date, origin, dest, MAX_STOPS if (origin, dest) == (ORIGIN, DEST) else None)
-    else:  # api fallback row
-        d = fetch.api(o["dep"][:10], o["origin"], o["dest"], max_stops=MAX_STOPS)
-        rows = offers_from_api(d)
-    match = [r for r in rows if _match_key(r) == _match_key(o) and r["price"] is not None]
+    ck = json.dumps(desc)
+    if ck not in cache:
+        cache[ck] = refetch_rows(desc, fetch)  # an exception here propagates: the caller records it
+    match = [r for r in cache[ck] if same_itinerary(r, o) and r["price"] is not None]
     if not match:
         return None
     r = min(match, key=lambda x: x["price"])
-    return {**o, "price": r["price"], "seen": now_ist().isoformat(timespec="minutes")}
+    fresh = {**o, "price": r["price"], "seen": now_ist().strftime("%d %b %H:%M")}
+    if o["kind"] == "through" and not time_ok(fresh, now):
+        return None
+    return fresh
 
 
 def describe(o: dict) -> str:
     dep, arr = parse_iso(o["dep"]), parse_iso(o["arr"])
     via = f"1 stop, {fmt_dur(o['lay'][0]) + ' at ' if o['lay'] else 'via '}{', '.join(o['via'])}" if o["stops"] else "nonstop"
     fl = f" ({' + '.join(o['flights'])})" if o.get("flights") else ""
-    return (f"{o['airline']}{fl}: {dep:%a %d %b %H:%M} -> {arr:%a %d %b %H:%M} "
-            f"({fmt_dur(o['dur'])}, {via})")
+    return f"{o['airline']}{fl}: {dep:%a %d %b %H:%M} -> {arr:%a %d %b %H:%M} ({fmt_dur(o['dur'])}, {via})"
 
 
 CAVEATS = {
@@ -466,14 +499,14 @@ def alert_email(o: dict, others: list[dict], unpriced: list[dict]) -> tuple[str,
     subj = f"✈️ BLR→UDR ₹{o['price']:,} for 2 ({KIND_LABEL[o['kind']]}): at or below your ₹{THRESHOLD:,}"
     lines = [
         f"Fare at or below your target (₹{THRESHOLD:,} for 2, ₹{THRESHOLD // ADULTS:,} each). "
-        "Seen twice: once in the regular check, once again just now.", "",
+        "Seen twice: in the regular check, and again just now.", "",
         "  " + describe(o),
         f"  ₹{o['price']:,} for {ADULTS} adults, seen on {o['source']} at {o.get('seen', '')} IST",
     ]
     if o["kind"] in CAVEATS:
-        lines += ["", "  " + CAVEATS[o["kind"]].format(final=o.get("final_dest", ""))]
+        lines += ["", "  " + CAVEATS[o["kind"]].format(final=o.get("final_dest") or "")]
     if o["kind"] == "self-transfer":
-        lines += ["", "  Leg prices: " + "; ".join(f"{describe(leg)} ₹{leg['price']:,}" for leg in o["legs"])]
+        lines += ["", "  Legs: " + "; ".join(f"{describe(leg)} ₹{leg['price']:,} ({leg['link']})" for leg in o["legs"])]
     lines += [
         "", f"Link: {o['link']}", "",
         "Buying it (so nobody gets to watch you look):",
@@ -514,16 +547,29 @@ def load_state() -> dict:
     return json.loads(p.read_text()) if p.exists() else {}
 
 
-def save(state: dict, record: dict) -> None:
+def save_state(state: dict) -> None:
     DATA.mkdir(parents=True, exist_ok=True)
-    (DATA / "state.json").write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
+    tmp = DATA / "state.json.tmp"
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n")
+    tmp.replace(DATA / "state.json")
+
+
+def append_history(record: dict) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
     with open(DATA / "history.jsonl", "a") as f:
-        f.write(json.dumps(record, separators=(",", ":")) + "\n")
+        f.write(json.dumps(record, separators=(",", ":"), ensure_ascii=False) + "\n")
 
 
-def due(state: dict, name: str, every_h: float, now: dt.datetime) -> bool:
-    last = state.get("last_sweep", {}).get(name)
-    return last is None or (now - parse_iso(last)).total_seconds() >= every_h * 3600
+def sweep_due(state: dict, name: str, every_h: float, now: dt.datetime) -> bool:
+    s = state.get("sweeps", {}).get(name, {})
+    ok_at, fail_at = s.get("ok_at"), s.get("fail_at")
+    if fail_at and (not ok_at or fail_at > ok_at):
+        return (now - parse_iso(fail_at)).total_seconds() >= RETRY_FAILED_SWEEP_H * 3600
+    return not ok_at or (now - parse_iso(ok_at)).total_seconds() >= every_h * 3600
+
+
+def mark_sweep(state: dict, name: str, ok: bool, now: dt.datetime) -> None:
+    state.setdefault("sweeps", {}).setdefault(name, {})["ok_at" if ok else "fail_at"] = now.isoformat(timespec="minutes")
 
 
 def slim(o: dict) -> dict:
@@ -532,129 +578,167 @@ def slim(o: dict) -> dict:
 
 # ---------------------------------------------------------------- run
 def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
+    t0 = time.monotonic()
     now = now or now_ist()
     if now > WIN_END:
         print(f"Trip window ended {WIN_END:%d %b %H:%M} IST; nothing to check. Disable the workflow.")
         return 0
+    if getattr(fetch, "fc", None) is not None:
+        fetch.fc.deadline = t0 + RUN_BUDGET_S
     state = load_state()
     status: dict[str, str] = {}
     errors: list[str] = []
+    offers: list[dict] = []
+    unpriced: list[dict] = []
+    cache: dict = {}
+
+    def alert(kind: str, cands: list[dict], coverage_ok: bool) -> bool:
+        """Returns True when an alert is still owed (confirm error or failed send), so a sweep re-runs soon."""
+        st = state.setdefault("alerts", {}).setdefault(kind, {"armed": True, "last": None})
+        prices = [o["price"] for o in cands]
+        if not should_alert(st, min(prices) if prices else None, coverage_ok):
+            return False
+        owed = False
+        for cand in sorted((o for o in cands if o["price"] <= THRESHOLD), key=lambda o: o["price"]):
+            try:
+                fresh = confirm(cand, fetch, cache, now)
+            except Exception as e:  # noqa: BLE001
+                status[f"confirm:{kind}"] = f"FAIL {e}"
+                owed = True
+                continue
+            if not fresh or fresh["price"] > THRESHOLD:
+                continue
+            if not st.get("armed", True) and st.get("last") is not None and fresh["price"] >= st["last"]:
+                continue  # confirmed price is not a new low
+            subj, body = alert_email(fresh, [o for o in offers if o is not cand], unpriced)
+            try:
+                send(subj, body)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"alert email failed: {e!r}")
+                return True
+            st.update(armed=False, last=fresh["price"], at=now.isoformat(timespec="minutes"))
+            save_state(state)  # checkpoint: a crash after this can't resend or lose it
+            status[f"alert:{kind}"] = f"sent ₹{fresh['price']:,}"
+            return False
+        status.setdefault(f"alert:{kind}", "no candidate held up on re-check")
+        return owed
 
     # 1. Main check: Google full list for both dates (fallback: structured first page)
     rows: list[dict] = []
+    complete = True
     for date in DATES:
         try:
             got, meta = fetch.google(date, ORIGIN, DEST, MAX_STOPS)
             rows += got
-            status[f"google:{date}"] = "ok" + (f" ({meta['partial']})" if meta.get("partial") else "")
+            if meta.get("partial"):
+                complete = False
+                status[f"google:{date}"] = f"partial ({meta['partial']})"
+            else:
+                status[f"google:{date}"] = "ok"
         except Exception as e:  # noqa: BLE001 - every failure is reported, none is fatal
+            complete = False
             status[f"google:{date}"] = f"FAIL {e}"
             try:
-                rows += offers_from_api(fetch.api(date, ORIGIN, DEST, max_stops=MAX_STOPS))
+                desc = ["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"]
+                rows += refetch_rows(desc, fetch)
                 status[f"api:{date}"] = "ok (fallback: first page only)"
             except Exception as e2:  # noqa: BLE001
                 status[f"api:{date}"] = f"FAIL {e2}"
                 errors.append(f"No fares at all for {date}: google: {e}; fallback: {e2}")
-    in_window = [o for o in dedupe(rows) if time_ok(o, now)]
+    in_window = dedupe([o for o in rows if time_ok(o, now)])
 
-    # 2. Price what Google can't (Air India) from Cleartrip, one load per date + take-off slot
-    unpriced = [o for o in in_window if o["price"] is None]
-    for date, slot in sorted({(o["dep"][:10], slot_of(o)) for o in unpriced}):
+    # 2. Cleartrip: price what Google can't (Air India); its other in-window fares are candidates too
+    ct_rows: list[dict] = []
+    for date, slot in sorted({(o["dep"][:10], slot_of(o)) for o in in_window if o["price"] is None}):
         try:
             ct, meta = fetch.cleartrip(date, slot)
-            n = fill_prices([o for o in unpriced if o["dep"][:10] == date and slot_of(o) == slot], ct)
-            status[f"cleartrip:{date}:{slot}"] = f"ok, priced {n}" + (f" ({meta['partial']})" if meta.get("partial") else "")
+            ct_rows += ct
+            n = fill_prices([o for o in in_window if o["price"] is None and o["dep"][:10] == date
+                             and slot_of(o) == slot], ct)
+            status[f"cleartrip:{date}:{slot}"] = (f"partial ({meta['partial']}), priced {n}" if meta.get("partial")
+                                                  else f"ok, priced {n}")
         except Exception as e:  # noqa: BLE001
+            complete = False
             status[f"cleartrip:{date}:{slot}"] = f"FAIL {e}"
+    through = dedupe([o for o in in_window if o["price"] is not None] + [c for c in ct_rows if time_ok(c, now)])
     unpriced = [o for o in in_window if o["price"] is None]
-    offers = [o for o in in_window if o["price"] is not None]
+    offers += through
 
-    # 3. Grey area: self-transfer (2 separate tickets), twice a day
-    if due(state, "self-transfer", SELF_TRANSFER_EVERY_H, now):
-        firsts, seconds, ok = [], [], True
-        for date in DATES:
-            for hub in HUBS:
-                for o, d, bucket in ((ORIGIN, hub, firsts), (hub, DEST, seconds)):
-                    try:
-                        got, _ = fetch.google(date, o, d)
-                        bucket += got
-                    except Exception as e:  # noqa: BLE001
-                        try:  # nonstop legs fit on the structured provider's first page
-                            bucket += offers_from_api(fetch.api(date, o, d, max_stops=0))
-                            status[f"self-transfer:{o}-{d}:{date}"] = f"google failed ({e}); api fallback ok"
-                        except Exception as e2:  # noqa: BLE001
-                            ok = False
-                            status[f"self-transfer:{o}-{d}:{date}"] = f"FAIL {e}; fallback: {e2}"
-        offers += pair_self_transfer(firsts, seconds, now)
-        status["self-transfer"] = "ok" if ok else "partial"
-        if ok:
-            state.setdefault("last_sweep", {})["self-transfer"] = now.isoformat(timespec="minutes")
+    # 3. Alert on one-ticket fares before any optional sweep can eat the time budget
+    alert("through", through, coverage_ok=complete)
 
-    # 4. Grey area: hidden-city (BLR -> X with a stop at UDR), weekly
-    if due(state, "hidden-city", HIDDEN_CITY_EVERY_H, now):
-        found, ok = 0, True
-        for date in DATES:
-            for final in HIDDEN_CITY_DESTS:
-                try:
-                    d = fetch.api(date, ORIGIN, final, max_stops=1, connecting_airports={"include": [DEST]})
-                    for o in offers_from_api(d, "hidden-city"):
-                        o["final_dest"] = final
-                        if o["price"] is not None and time_ok(o, now):
-                            offers.append(o)
-                            found += 1
-                except Exception as e:  # noqa: BLE001
-                    ok = False
-                    status[f"hidden-city:{final}:{date}"] = f"FAIL {e}"
-        status["hidden-city"] = f"{'ok' if ok else 'partial'}, {found} found"
-        if ok:
-            state.setdefault("last_sweep", {})["hidden-city"] = now.isoformat(timespec="minutes")
+    # 4. Grey area: self-transfer (2 separate tickets)
+    if sweep_due(state, "self-transfer", SELF_TRANSFER_EVERY_H, now):
+        if time.monotonic() - t0 > SWEEP_START_BY_S:
+            status["self-transfer"] = "skipped (time budget)"
+        else:
+            firsts, seconds, ok = [], [], True
+            for date in DATES:
+                for hub in HUBS:
+                    for o, d, bucket in ((ORIGIN, hub, firsts), (hub, DEST, seconds)):
+                        try:
+                            got, meta = fetch.google(date, o, d)
+                            bucket += got
+                            ok = ok and not meta.get("partial")
+                        except Exception as e:  # noqa: BLE001
+                            try:  # nonstop legs fit on the structured provider's first page
+                                bucket += refetch_rows(["api", date, o, d, {"max_stops": 0}, "through"], fetch)
+                                status[f"self-transfer:{o}-{d}:{date}"] = f"google failed ({e}); api fallback ok"
+                            except Exception as e2:  # noqa: BLE001
+                                ok = False
+                                status[f"self-transfer:{o}-{d}:{date}"] = f"FAIL {e}; fallback: {e2}"
+            pairs = pair_self_transfer(firsts, seconds, now)
+            offers += pairs
+            status["self-transfer"] = f"{'ok' if ok else 'partial'}, {len(pairs)} pairs"
+            owed = alert("self-transfer", pairs, coverage_ok=ok)
+            mark_sweep(state, "self-transfer", ok and not owed, now)
+
+    # 5. Grey area: hidden-city (BLR -> X with a stop at UDR), each query on its own schedule
+    hc_ran, hc_ok, hc = 0, True, []
+    for date in DATES:
+        for final in HIDDEN_CITY_DESTS:
+            q = f"hidden-city:{final}:{date}"
+            if not sweep_due(state, q, HIDDEN_CITY_EVERY_H, now):
+                continue
+            if time.monotonic() - t0 > SWEEP_START_BY_S:
+                status["hidden-city"] = "skipped (time budget)"
+                break
+            hc_ran += 1
+            desc = ["api", date, ORIGIN, final, {"max_stops": 1, "connecting_airports": {"include": [DEST]}}, "hidden-city"]
+            try:
+                found = [o for o in refetch_rows(desc, fetch) if o["price"] is not None and time_ok(o, now)]
+                hc += found
+                mark_sweep(state, q, True, now)
+            except Exception as e:  # noqa: BLE001
+                hc_ok = False
+                status[q] = f"FAIL {e}"
+                mark_sweep(state, q, False, now)
+    if hc_ran:
+        offers += hc
+        status["hidden-city"] = f"{'ok' if hc_ok else 'partial'}, {hc_ran} queries, {len(hc)} found"
+        if alert("hidden-city", hc, coverage_ok=hc_ok and hc_ran == len(DATES) * len(HIDDEN_CITY_DESTS)):
+            for date in DATES:  # alert still owed: re-run these queries on the next run
+                for final in HIDDEN_CITY_DESTS:
+                    state.get("sweeps", {}).pop(f"hidden-city:{final}:{date}", None)
 
     offers.sort(key=lambda o: o["price"])
-
-    # 5. Alerts, one track per kind of ticket
-    sent_any = False
-    for kind in KIND_LABEL:
-        mine = [o for o in offers if o["kind"] == kind]
-        if kind != "through" and kind not in [k.split(":")[0] for k in status]:
-            continue  # sweep didn't run this time; leave its alert state alone
-        st = state.setdefault("alerts", {}).setdefault(kind, {"armed": True, "last": None})
-        best = mine[0]["price"] if mine else None
-        if not should_alert(st, best):
-            continue
-        for cand in [o for o in mine if o["price"] <= THRESHOLD][:MAX_CONFIRM_TRIES]:
-            try:
-                fresh = confirm(cand, fetch)
-            except Exception as e:  # noqa: BLE001
-                status[f"confirm:{kind}"] = f"FAIL {e}"
-                continue
-            if fresh and fresh["price"] <= THRESHOLD:
-                subj, body = alert_email(fresh, [o for o in offers if o is not cand], unpriced)
-                try:
-                    send(subj, body)
-                except Exception as e:  # noqa: BLE001
-                    errors.append(f"alert email failed: {e!r}")
-                    break
-                st.update(armed=False, last=fresh["price"], at=now.isoformat(timespec="minutes"))
-                status[f"alert:{kind}"] = f"sent ₹{fresh['price']:,}"
-                sent_any = True
-                break
-        else:
-            status.setdefault(f"alert:{kind}", "candidate not confirmed on re-check")
 
     # 6. Health: email once on the 3rd failure in a row of anything we depend on, and on recovery
     health = state.setdefault("health", {})
     watched = {k: v for k, v in status.items()
-               if k in ("self-transfer", "hidden-city") or k.startswith(("google:", "cleartrip:"))}
+               if k in ("self-transfer", "hidden-city") or k.startswith(("google:", "cleartrip:", "confirm:"))}
     watched["coverage"] = "FAIL " + "; ".join(errors) if errors else "ok"
     for k, v in watched.items():
+        if v.startswith("skipped"):
+            continue
         h = health.setdefault(k, {"fails": 0, "alerted": False})
-        if v.startswith("FAIL") or v.startswith("partial"):
+        if v.startswith(("FAIL", "partial")):
             h["fails"] += 1
             h["last_error"] = v[:300]
             if h["fails"] >= FAIL_ALERT_AFTER and not h["alerted"]:
                 try:
                     send(f"⚠️ flight-watch: {k} failing ({h['fails']} runs in a row)",
-                         f"{k}: {v}\n\nThe watcher keeps running; this source is not being read.\n"
+                         f"{k}: {v}\n\nThe watcher keeps running; this part is not being read fully.\n"
                          "Runs: https://github.com/singhvi-keerthan/flight-watch/actions")
                     h["alerted"] = True
                 except Exception as e:  # noqa: BLE001
@@ -668,12 +752,15 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                     continue
             h.update(fails=0, alerted=False)
 
+    fc = getattr(fetch, "fc", None)
     record = {
-        "ts": now.isoformat(timespec="minutes"), "status": status, "credits": getattr(getattr(fetch, "fc", None), "credits", None),
+        "ts": now.isoformat(timespec="minutes"), "status": status, "credits": getattr(fc, "credits", None),
+        "seconds": round(time.monotonic() - t0),
         "best": {k: next((slim(o) for o in offers if o["kind"] == k), None) for k in KIND_LABEL},
-        "top": [slim(o) for o in offers[:5]], "unpriced": [slim(o) for o in unpriced], "alert_sent": sent_any,
+        "top": [slim(o) for o in offers[:5]], "unpriced": [slim(o) for o in unpriced],
     }
-    save(state, record)
+    save_state(state)
+    append_history(record)
     print(json.dumps(record, indent=1, ensure_ascii=False))
     for e in errors:
         print(f"ERROR: {e}", file=sys.stderr)

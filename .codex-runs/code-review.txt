@@ -1,0 +1,25 @@
+1. **High · [watch.py:609](/Users/keerthan.singhvi/flight-watch/watch.py:609)** — A failed email can lose a fare for 6.5 days. I reproduced a confirmed ₹16,500 hidden-city fare, an SMTP failure, then a successful run two hours later with **zero emails**. The sweep timestamp was already saved. Self-transfer has the same issue for 11 hours. Persist the failed candidate and retry its confirmation and delivery next run.
+
+2. **High · [watch.py:624](/Users/keerthan.singhvi/flight-watch/watch.py:624)** — I reproduced three vanished fares followed by a still-available ₹16,800 fourth fare. The run exited 0 without emailing because it slices the list at three. Fetch each distinct confirmation search once and evaluate every candidate covered by it.
+
+3. **High · [watch.py:442](/Users/keerthan.singhvi/flight-watch/watch.py:442)** — Confirmation matches airline group and endpoint times, then copies only the price. A two-stop replacement confirmed a one-stop alert in my replay. Cleartrip matching shares this weakness. Conversely, deduplication before filtering lets a cheaper ineligible row erase a qualifying one. Filter first, distinguish itineraries by route, stops, connection and available flight numbers, and revalidate the fresh row against the current time before sending.
+
+4. **High · [watch.py:630](/Users/keerthan.singhvi/flight-watch/watch.py:630)** — With ₹16,000 already alerted, a ₹15,000 observation rechecked at ₹16,500 sent another email and raised `last` to ₹16,500. Separately, an outage yielding no prices re-arms the track at [watch.py:311](/Users/keerthan.singhvi/flight-watch/watch.py:311). Apply the new-low rule to the confirmed price. Require successful coverage before recording an above-threshold reset.
+
+5. **High · [watch.py:383](/Users/keerthan.singhvi/flight-watch/watch.py:383)** — Six captured labels against 96 advertised results can return `ok (6 of 96 rows)`, skipping fallback and resetting health. The captured Google list includes the 01:00 flight that the first page missed. Retry expansion, retain readable candidates, and count incomplete coverage and confirmation-fetch failures in health and the run result.
+
+6. **High · [watch.py:676](/Users/keerthan.singhvi/flight-watch/watch.py:676), [watch.yml:23](/Users/keerthan.singhvi/flight-watch/.github/workflows/watch.yml:23)** — Optional sweeps run before fare delivery. Four 150-second requests timing out twice exhaust the 20-minute job before an already-found through fare can email. A crash after SMTP acceptance but before `save()` also loses the sent marker. Process through alerts first, reserve time for persistence, and atomically checkpoint completed sends and failures as they happen.
+
+7. **Medium · [watch.py:171](/Users/keerthan.singhvi/flight-watch/watch.py:171)** — Cleartrip layout A parses **21 of 22** displayed cards. The skipped card says `9 Feb` between arrival and destination. That fixture trip exceeds ten hours, but a qualifying Feb 7 evening flight labelled `8 Feb` would also disappear. Parse explicit arrival dates and `+1 day`, then check both date and clock against duration.
+
+8. **Medium · [watch.py:440](/Users/keerthan.singhvi/flight-watch/watch.py:440)** — A fallback self-transfer leg discovered with `max_stops=0` is confirmed with `max_stops=1`. Connections can displace that nonstop from the provider’s first page. Preserve and replay the original query options.
+
+9. **Medium · [watch.py:609](/Users/keerthan.singhvi/flight-watch/watch.py:609)** — One persistently failing hidden-city query repeats all six searches every two hours, including five successful paid searches. Track completion and backoff per route/date. Apply the same fix to self-transfer.
+
+10. **Medium · [watch.yml:41](/Users/keerthan.singhvi/flight-watch/.github/workflows/watch.yml:41)** — Any `git add data/` error exits successfully, so staging failure can discard alert state while the job stays green. Skip explicitly when no data is expected and propagate staging errors otherwise.
+
+**QUESTIONS FOR KEERTHAN**
+
+Should an already-fetched Cleartrip ₹16,800 fare trigger when Google prices the same flights at ₹18,000? The current rule uses Cleartrip only for missing Google prices and discards that offer. [watch.py:565](/Users/keerthan.singhvi/flight-watch/watch.py:565)
+
+All 20 existing tests passed with temporary storage simulated in memory. The read-only sandbox blocked ordinary temporary-directory creation.

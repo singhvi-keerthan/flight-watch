@@ -75,7 +75,7 @@ Credits: about 4 per run on average, plus the sweeps. Roughly 70/day, about 4.5k
 - GitHub Actions in a private repo, every 2h at :23 UTC. Not the Mac (it sleeps), not a Claude cloud task (tokens every run, results vary).
 - Firecrawl, not a free scraper on GitHub runners (their IPs get Google consent/captcha pages).
 - Self-transfer minimum gap 3h; hubs BOM and DEL (the only hubs with onward UDR flights in the window).
-- Dashboard group `personal`.
+- Dashboard group `unsorted` (the registry's convention for jobs Keerthan hasn't placed yet).
 
 ## Codex design review (2026-12-06), rulings
 
