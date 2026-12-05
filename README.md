@@ -82,6 +82,16 @@ Credits: about 4 per run on average, plus the sweeps. Roughly 70/day, about 4.5k
   (Playwright check in a real Chrome window, same night). IndiGo fares were within ₹200–500 for 2 across
   sites. Air India varied more: AI 05:00 → 12:00 was ₹20,658 on MakeMyTrip vs ₹24,508 on Cleartrip.
 
+- **Card offers count** (he listed his cards: HSBC Live+, HSBC Premier, HDFC Regalia Gold, Flipkart Axis,
+  SBI BPCL, IDFC; then "Your call"). Verified on Cleartrip's offer pages 2026-12-06: CTFKAXIS (Flipkart
+  Axis) flat 7% off, max ₹1,500 per domestic booking, plus 5% cashback later (not counted). HDFCREGALIACT is
+  the same 7% / ₹1,500 but doesn't name Regalia Gold, so it's kept out of pricing. The HSBC Friday offer
+  expired 26 Jun 2026; Cleartrip's SBI offer is for Flipkart SBI cards only; nothing for IDFC. So Cleartrip
+  one-ticket fares are compared at list price minus min(7%, ₹1,500). Both offer pages are re-checked weekly.
+  Caveat: Cleartrip's results page prints "Get ₹0 off on total with CTFKAXIS" next to every fare (probably
+  because it doesn't know the card until payment; unverified), so the email says to confirm the code at checkout.
+  First live run: IndiGo 01:00/03:15 on Cleartrip ₹21,304 → ₹19,813.
+
 ## My calls (Keerthan delegated setup/data; flip any of these)
 
 - GitHub Actions in a private repo, every 2h at :23 UTC. Not the Mac (it sleeps), not a Claude cloud task (tokens every run, results vary).
