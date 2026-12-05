@@ -1,0 +1,33 @@
+At `556e3c0`, all 45 tests passed with in-memory storage. Offline replays still produced a missed fare and incorrect emails. Lines refer to [watch.py](/Users/keerthan.singhvi/flight-watch/watch.py) unless noted.
+
+### Round-2 verdicts
+
+| Carried-over item | Verdict | Proving lines |
+|---|---|---|
+| 1. Owed alert retry | FIXED | 724–725 and 758–761 clear sweep timers. |
+| 2. Candidate cap and refetch cost | FIXED | 623 iterates candidates. 483–489 caches failures. |
+| 3. Itinerary validation | FIXED | 97–100, 491–499 enforce identity and the accepted time check. |
+| 4. New low and Cleartrip coverage | FIXED | 633–634 checks confirmed price. 684–685 blocks partial-read rearming. |
+| 5. Partial-read health | PARTIAL | 399–410 can report incomplete parsing as healthy. |
+| 6. Durable delivery | PARTIAL | 762–765 catches processing crashes. SMTP acceptance at 637 still precedes checkpoint 642. |
+| 7. Arrival dates | FIXED | 208–211 rejects contradictory offsets. |
+| 8. Fallback query | FIXED | 716 preserves `max_stops=0`. 462 replays it. |
+| 9. Hidden-city retry scope | PARTIAL | 759–761 resets every qualifying query when one email fails. |
+| 10. Staging | FIXED | [watch.yml:41–42](/Users/keerthan.singhvi/flight-watch/.github/workflows/watch.yml:41) propagates staging failure. |
+
+| Round-2 new item | Verdict | Proving lines |
+|---|---|---|
+| Self-transfer window | FIXED | 474–478 validates the pair. |
+| Alternate candidates | PARTIAL | 692–693 retains sources. 94,272 collapse distinct flight numbers. |
+| Failed fetch caching | FIXED | 485–489 reuses exceptions. |
+| Google retry preservation | PARTIAL | 407–412 keeps only the largest batch. Three disjoint two-row reads returned two fares. |
+| Partial confirmation | PARTIAL | 493–494 retries flagged reads. 460–465 treats API first-page omissions as definitive. |
+| Staggered rearming | PARTIAL | 747–758 retains stale observations after failure. |
+| Confirmation recovery | PARTIAL | 640 bypasses success recording at 644–648 after SMTP failure. |
+
+### New defects
+
+- **High · 623–646.** Repricing produced a ₹16,900 email despite ₹15,500 in the same response. Select the lowest confirmed fare before sending.
+- **Medium · 635,540–542.** The email listed a vanished ₹15,000 candidate as available. Exclude failed confirmations from alternatives.
+- **High · 399–410.** Four parsed labels out of five reported complete, allowing false rearming. Compare parsed rows with advertised results.
+- **Medium · 749–758,789–796.** A successful BOM query emitted “working again” and rearmed while DEL remained in failure backoff. Track health per query and require successful latest observations before rearming.

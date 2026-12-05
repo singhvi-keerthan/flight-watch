@@ -102,6 +102,18 @@ cards with dated arrivals ("9 Feb") parsed; (8) fallback legs re-checked with th
 Codex's one question (use Cleartrip's price when Google's is higher) was answered from Keerthan's rule:
 any readable price counts.
 
+## Codex code review, round 2, rulings
+
+Fixed, each with a regression test: the self-transfer re-check applied the 08:00 departure cut-off to the
+second leg, so a valid ₹16,000 pair could never alert (the window now applies to the trip); one row per
+source, so a vanished Cleartrip quote can't hide Google's; a failed re-check fetch is remembered for the run;
+Google retries keep readable rows; a flight missing from a partial re-check is "unknown" (retry next run),
+not "gone"; hidden-city keeps each query's latest result and re-arms on all six; successful re-checks clear
+failure streaks; an owed self-transfer alert re-sweeps next run, an owed hidden-city alert re-runs only its
+query; a partial Cleartrip read blocks re-arming; contradictory "+1 day" cards are dropped; a crash still saves
+state and the run record. Kept by design: partial reads exit 0 (health emails after 3 in a row instead
+of a red run on every Google blip); the fresh row is validated against the run's start time (under 15 min apart).
+
 ## Operate
 
 - Run now: `gh workflow run watch.yml -R singhvi-keerthan/flight-watch`

@@ -74,6 +74,14 @@ class ParseCleartrip(unittest.TestCase):
         self.assertEqual((g[0]["price"], g[0]["source"], g[0]["flights"]), (24508, "cleartrip", ["AI2758", "AI1771"]))
         self.assertEqual(g[0]["refetch"], ["cleartrip", "2027-02-08", "12 AM - 8 AM"])
 
+    def test_fill_prices_from_compact_card_without_connection_airport(self):
+        g = offer("2027-02-07T21:00", 650, None, airline="Air India", via=["New Delhi"])
+        ct = w.parse_cleartrip((FX / "cleartrip_B_2027-02-07.txt").read_text(), "2027-02-07")
+        self.assertEqual(w.fill_prices([g], ct), 1)
+        self.assertEqual((g["price"], g["flights"]), (20658, ["AI2802"]))
+        other = offer("2027-02-07T21:00", 650, None, airline="IndiGo", via=["New Delhi"])
+        self.assertEqual(w.fill_prices([other], ct), 0)
+
     def test_fill_prices_bridges_air_india_express_naming(self):
         g = [r for r in google_rows() if r["price"] is None and r["dep"][11:16] == "05:30" and r["arr"][11:16] == "12:00"]
         self.assertTrue(g and g[0]["airline"].startswith("Air India Express"))
@@ -378,6 +386,76 @@ class RoundTwo(RunFlow):
         text = "IndiGo\n6E 687\n06:40\nBengaluru\n2h 15m\nNon stop\n08:55\n+1 day\nUdaipur\n₹11,227\n/adult"
         self.assertEqual(w.parse_cleartrip(text, "2027-02-08"), [])
         self.assertEqual(len(w.parse_cleartrip(text.replace("+1 day\n", ""), "2027-02-08")), 1)
+
+
+class FakeFC:
+    """Stands in for Firecrawl: each call returns the next scripted Google page {results, labels}."""
+    def __init__(self, pages):
+        self.pages, self.credits, self.deadline = list(pages), 0, None
+
+    def call(self, body, timeout=0):
+        p = self.pages.pop(0)
+        if isinstance(p, Exception):
+            raise p
+        g = {"results": str(p["results"]), "none": False, "oops": False, "labels": p["labels"]}
+        return {"actions": {"javascriptReturns": [{"value": "clicked"}, {"value": json.dumps(g)}]}}
+
+
+class RoundThree(RunFlow):
+    def setUp(self):
+        super().setUp()
+        self.labels = json.loads((FX / "google_2027-02-08.json").read_text())["labels"]
+        w.time.sleep = lambda s: None  # no real waits between scripted attempts
+
+    def test_unparsed_row_makes_the_read_partial(self):
+        bad = "From 999 Indian rupees. A label format nobody has seen. Select flight"
+        rows, meta = w.Live(FakeFC([{"results": 5, "labels": self.labels[:4] + [bad]}] * 3)).google("2027-02-08", "BLR", "UDR", 1)
+        self.assertEqual(len(rows), 4)
+        self.assertIn("partial", meta)
+
+    def test_rows_merge_across_retries(self):
+        L = self.labels[:6]
+        pages = [{"results": 6, "labels": L[0:2]}, {"results": 6, "labels": L[2:4]}, {"results": 6, "labels": L[4:6]}]
+        rows, meta = w.Live(FakeFC(pages)).google("2027-02-08", "BLR", "UDR", 1)
+        self.assertEqual((len(rows), meta.get("partial")), (6, None))
+
+    def test_timeout_keeps_rows_from_earlier_attempt(self):
+        pages = [{"results": 6, "labels": self.labels[:2]}, RuntimeError("Firecrawl: timeout"), RuntimeError("Firecrawl: timeout")]
+        rows, meta = w.Live(FakeFC(pages)).google("2027-02-08", "BLR", "UDR", 1)
+        self.assertEqual(len(rows), 2)
+        self.assertIn("partial", meta)
+
+    def test_cheapest_confirmed_fare_is_sent_and_vanished_ones_not_listed(self):
+        a, b, c = (offer("2027-02-08T01:00", 465, 15000), offer("2027-02-08T03:15", 330, 15200),
+                   offer("2027-02-08T06:40", 135, 15400, stops=0))
+        recheck = [dict(a, price=16900), dict(b, price=15500)]  # c vanished
+        sent = []
+        w.run(FakeFetch([[], [a, b, c], recheck]), NOW, send=lambda s, body: sent.append((s, body)))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("₹15,500", sent[0][0])
+        self.assertIn("₹16,900", sent[0][1])        # still-real alternative listed
+        self.assertNotIn("₹15,400", sent[0][1])     # vanished one is not
+
+    def test_api_first_page_omission_is_unknown(self):
+        o = offer("2027-02-08T01:00", 465, 15000, source="api",
+                  refetch=["api", "2027-02-08", "BLR", "UDR", {"max_stops": 1}, "through"])
+        with self.assertRaises(RuntimeError):
+            w.confirm(o, RouteFetch({}), {}, NOW)
+
+    def test_hidden_city_failure_drops_stale_result_and_health_is_per_query(self):
+        st = self.state()
+        st["hc_obs"] = {"hidden-city:DEL:2027-02-07": {"best": None, "at": NOW.isoformat()}}
+        st["sweeps"]["hidden-city:DEL:2027-02-07"] = {"ok_at": "2026-11-01T00:00+05:30"}
+        (w.DATA / "state.json").write_text(json.dumps(st))
+
+        class ApiDown(RouteFetch):
+            def api(self, *a, **k):
+                raise RuntimeError("provider error")
+        w.run(ApiDown({}), NOW, send=lambda s, b: None)
+        st = self.state()
+        self.assertNotIn("hidden-city:DEL:2027-02-07", st["hc_obs"])
+        self.assertEqual(st["health"]["hidden-city:DEL:2027-02-07"]["fails"], 1)
+        self.assertNotIn("hidden-city", st["health"])
 
 
 class Api(unittest.TestCase):

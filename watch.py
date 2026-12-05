@@ -282,11 +282,20 @@ def slot_of(o: dict) -> str:
         0 if h < 8 else 1 if h < 12 else 2 if h < 16 else 3 if h < 20 else 4]
 
 
+def same_trip(a: dict, b: dict) -> bool:
+    """Cross-source match. Cleartrip's compact cards don't name the connection airport, so an empty
+    via on either side matches on airline group, times and stops alone."""
+    if not a.get("via") or not b.get("via"):
+        strip = lambda o: match_key(o).rsplit("|", 1)[0]  # noqa: E731
+        return strip(a) == strip(b)
+    return match_key(a) == match_key(b)
+
+
 def fill_prices(unpriced: list[dict], ct_offers: list[dict]) -> int:
     """Give Google's price-less itineraries the Cleartrip price for the same itinerary."""
     n = 0
     for o in unpriced:
-        same = [c for c in ct_offers if match_key(c) == match_key(o)]
+        same = [c for c in ct_offers if same_trip(c, o)]
         if same:
             c = min(same, key=lambda x: x["price"])
             o.update(price=c["price"], source="cleartrip", flights=c["flights"], link=c["link"], refetch=c["refetch"])
@@ -375,13 +384,14 @@ class Live:
                             {"type": "executeJavascript", "script": G_CLICK},
                             {"type": "wait", "milliseconds": 7000},
                             {"type": "executeJavascript", "script": G_GRAB}]}
-        last, best = "", None
+        last, results = "", None
+        seen: dict[str, dict | None] = {}  # every label read across attempts -> parsed row (None = unparsed)
         for attempt in range(3):  # Google intermittently serves "Oops, something went wrong"
             if attempt:
                 time.sleep(10)
             try:
                 js = (self.fc.call(body).get("actions") or {}).get("javascriptReturns") or []
-            except RuntimeError as e:  # keep any readable rows from an earlier attempt
+            except RuntimeError as e:  # keep the rows earlier attempts read
                 last = str(e)
                 continue
             if len(js) < 2:
@@ -394,22 +404,21 @@ class Live:
             if not g["labels"]:
                 last = "Google listed no flights" if g["none"] else "no flight rows found (page changed?)"
                 continue
-            rows = [parse_google_label(lab, date, origin, dest, url, max_stops) for lab in g["labels"]]
-            good = [r for r in rows if r]
-            if len(good) < len(rows) * 0.8:
-                last = f"only {len(good)}/{len(rows)} rows parsed (label format changed?)"
+            if g["results"]:
+                results = max(results or 0, int(g["results"]))
+            for lab in g["labels"]:
+                if lab not in seen:
+                    seen[lab] = parse_google_label(lab, date, origin, dest, url, max_stops)
+            good = [r for r in seen.values() if r]
+            if len(good) < len(seen) * 0.8:
+                last = f"only {len(good)}/{len(seen)} rows parsed (label format changed?)"
                 continue
-            results = int(g["results"]) if g["results"] else None
-            meta = {"rows": len(good), "results": results}
-            if results and len(rows) < results:
-                meta["partial"] = f"{len(rows)} of {results} rows read"
-                last = meta["partial"]
-                if best is None or len(good) > len(best[0]):
-                    best = (good, meta)
-                continue
-            return good, meta
-        if best:
-            return best
+            if len(good) == len(seen) and (results is None or len(seen) >= results):
+                return good, {"rows": len(good), "results": results}
+            last = f"{len(good)} of {results or len(seen)} rows read"
+        good = [r for r in seen.values() if r]
+        if good and len(good) >= len(seen) * 0.8:
+            return good, {"rows": len(good), "results": results, "partial": last}
         raise RuntimeError(last)
 
     def api(self, date: str, origin: str, dest: str, **opts) -> dict:
@@ -460,6 +469,7 @@ def refetch_rows(desc: list, fetch, with_partial: bool = False):
     elif src == "api":
         _, date, origin, dest, opts, kind = desc
         rows = offers_from_api(fetch.api(date, origin, dest, **opts), kind, desc)
+        partial = True  # the structured provider only ever returns Google's first page
     else:
         raise ValueError(f"unknown source {src}")
     return (rows, partial) if with_partial else rows
@@ -619,34 +629,36 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
         prices = [o["price"] for o in cands] + ([ref_best] if ref_best is not None else [])
         if not should_alert(st, min(prices) if prices else None, coverage_ok):
             return False
-        owed, checked = False, False
+        owed, checked, confirmed = False, False, []
         for cand in sorted((o for o in cands if o["price"] <= THRESHOLD), key=lambda o: o["price"]):
-            try:
+            try:  # re-check every candidate (each source is fetched once), then send the cheapest that held
                 fresh = confirm(cand, fetch, cache, now)
                 checked = True
             except Exception as e:  # noqa: BLE001
                 status[f"confirm:{kind}"] = f"FAIL {e}"
                 owed = True
                 continue
-            if not fresh or fresh["price"] > THRESHOLD:
-                continue
-            if not st.get("armed", True) and st.get("last") is not None and fresh["price"] >= st["last"]:
-                continue  # confirmed price is not a new low
-            subj, body = alert_email(fresh, [o for o in offers if o is not cand], unpriced)
-            try:
-                send(subj, body)
-            except Exception as e:  # noqa: BLE001
-                errors.append(f"alert email failed: {e!r}")
-                return True
-            st.update(armed=False, last=fresh["price"], at=now.isoformat(timespec="minutes"))
-            save_state(state)  # checkpoint right after the send
-            status[f"alert:{kind}"] = f"sent ₹{fresh['price']:,}"
-            if not owed:
-                status[f"confirm:{kind}"] = "ok"
-            return False
+            if fresh and fresh["price"] <= THRESHOLD:
+                confirmed.append(fresh)
         if checked and not owed:
             status[f"confirm:{kind}"] = "ok"
-        status.setdefault(f"alert:{kind}", "no candidate held up on re-check")
+        if not confirmed:
+            status.setdefault(f"alert:{kind}", "no candidate held up on re-check")
+            return owed
+        confirmed.sort(key=lambda o: o["price"])
+        best = confirmed[0]
+        if not st.get("armed", True) and st.get("last") is not None and best["price"] >= st["last"]:
+            status[f"alert:{kind}"] = f"confirmed ₹{best['price']:,}, not below the ₹{st['last']:,} already sent"
+            return owed
+        subj, body = alert_email(best, confirmed[1:], unpriced)
+        try:
+            send(subj, body)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"alert email failed: {e!r}")
+            return True
+        st.update(armed=False, last=best["price"], at=now.isoformat(timespec="minutes"))
+        save_state(state)  # checkpoint right after the send
+        status[f"alert:{kind}"] = f"sent ₹{best['price']:,}"
         return owed
 
     try:
@@ -745,10 +757,12 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                 hc += found
                 found_by_q[q] = found
                 obs[q] = {"best": min((o["price"] for o in found), default=None), "at": now.isoformat(timespec="minutes")}
+                status[q] = "ok"
                 mark_sweep(state, q, True, now)
             except Exception as e:  # noqa: BLE001
                 hc_ok = False
                 status[q] = f"FAIL {e}"
+                obs.pop(q, None)  # no stale result may count towards re-arming
                 mark_sweep(state, q, False, now)
         if hc_ran:
             offers += hc
@@ -768,8 +782,8 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
 
     # 6. Health: email once on the 3rd failure in a row of anything we depend on, and on recovery
     health = state.setdefault("health", {})
-    watched = {k: v for k, v in status.items()
-               if k in ("self-transfer", "hidden-city") or k.startswith(("google:", "cleartrip:", "confirm:"))}
+    watched = {k: v for k, v in status.items()  # hidden-city per query, so one success can't mask another
+               if k == "self-transfer" or k.startswith(("google:", "cleartrip:", "confirm:", "hidden-city:"))}
     watched["coverage"] = "FAIL " + "; ".join(errors) if errors else "ok"
     for k, v in watched.items():
         if v.startswith("skipped"):
