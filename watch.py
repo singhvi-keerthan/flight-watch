@@ -5,8 +5,7 @@ Sources (all through Firecrawl, so no search ever runs from Keerthan's browser o
   google      Google Flights full list ("View more flights" clicked), 1 credit per load
   api         Firecrawl's structured Google Flights provider (first page only), 5 credits;
               fallback when `google` fails, and the hidden-city search
-  cleartrip   Cleartrip results, 1 credit per load; loaded to price itineraries Google lists
-              without a price (Air India). Every in-window Cleartrip fare it returns is a candidate too.
+  cleartrip   Cleartrip results for qualifying take-off slots, plus weekly card offer pages.
 Stdlib only. DRY_RUN=1 prints emails instead of sending them.
 """
 from __future__ import annotations
@@ -54,6 +53,15 @@ CITY_CODE = {"Mumbai": "BOM", "New Delhi": "DEL", "Delhi": "DEL", "Hyderabad": "
              "Ahmedabad": "AMD", "Chennai": "MAA", "Kolkata": "CCU", "Pune": "PNQ", "Goa": "GOI",
              "Indore": "IDR", "Lucknow": "LKO", "Bengaluru": "BLR", "Udaipur": "UDR"}
 FIRECRAWL = "https://api.firecrawl.dev/v2/scrape"
+CARD_OFFER_EVERY_H = 156
+CARD_OFFERS = {
+    "CTFKAXIS": {"card": "Flipkart Axis Bank credit card", "pct": 7, "cap_domestic": 1500,
+                 "url": "https://www.cleartrip.com/all-offers/flipkart-axis-cc-ct-special-offer/",
+                 "verified": "2026-12-06", "check_phrase": "7%", "eligible": True},
+    "HDFCREGALIACT": {"card": "HDFC Regalia & Millenia", "pct": 7, "cap_domestic": 1500,
+                      "url": "https://www.cleartrip.com/all-offers/flights-hdfc-regalia-millenia/",
+                      "verified": "2026-12-06", "check_phrase": "7%", "eligible": False},  # Gold unconfirmed
+}
 KIND_LABEL = {"through": "one ticket", "self-transfer": "2 separate tickets", "hidden-city": "hidden-city ticket"}
 
 
@@ -309,6 +317,21 @@ def fill_prices(unpriced: list[dict], ct_offers: list[dict]) -> int:
     return n
 
 
+def card_price(o: dict, active_codes: list[str]) -> dict:
+    """Price a raw Cleartrip quote for the whole booking, using at most one eligible coupon."""
+    if o["source"] != "cleartrip" or o["kind"] != "through" or o["price"] is None:
+        return o
+    total = o["price"]
+    priced = dict(o, list_price=total)
+    for code in active_codes:
+        terms = CARD_OFFERS[code]
+        if terms["eligible"]:
+            discount = min(round(total * (terms["pct"] / 100)), terms["cap_domestic"])
+            if discount > priced.get("discount", 0):
+                priced.update(price=total - discount, discount=discount, card_code=code)
+    return priced
+
+
 def pair_self_transfer(first_legs: list[dict], second_legs: list[dict], now: dt.datetime) -> list[dict]:
     pairs = []
     for a in first_legs:
@@ -379,6 +402,18 @@ CT_CLICK = r"""(()=>{const w=%s;const el=[...document.querySelectorAll('*')].fin
 class Live:
     def __init__(self, fc: Firecrawl):
         self.fc = fc
+
+    def card_offer_active(self, code: str) -> bool:
+        terms = CARD_OFFERS[code]
+        page = self.fc.call({"url": terms["url"], "formats": ["markdown"], "onlyMainContent": True, "maxAge": 0})
+        markdown = (page.get("markdown") or "").strip()
+        status = (page.get("metadata") or {}).get("statusCode", 200)
+        if not markdown or not 200 <= status < 300 or re.search(
+                r"(?im)^\s*#*\s*(?:access denied|just a moment|verify you are human)\b", markdown):
+            raise RuntimeError(f"Cleartrip offer page unreadable (HTTP {status})")
+        visible = re.sub(r"\]\([^)]*\)", "]", markdown)  # link destinations aren't displayed offer terms
+        return bool(re.search(rf"\b{re.escape(code)}\b", visible, re.I)
+                    and re.search(rf"(?<![\d.]){re.escape(terms['check_phrase'])}", visible))
 
     def google(self, date: str, origin: str, dest: str, max_stops: int | None = None):
         """Full Google list. Returns (rows, meta); meta['partial'] is set when fewer rows than Google
@@ -492,7 +527,8 @@ def refetch_rows(desc: list, fetch, with_partial: bool = False):
 
 
 # ---------------------------------------------------------------- confirm, email
-def confirm(o: dict, fetch, cache: dict, now: dt.datetime, leg: bool = False) -> dict | None:
+def confirm(o: dict, fetch, cache: dict, now: dt.datetime, leg: bool = False,
+            active_codes: list[str] | None = None) -> dict | None:
     """Re-read the exact itinerary at its source (each source fetched once per run via `cache`, failures
     included); return it with the fresh price if it still exists and still meets the rules, None if it's
     gone. Raises when the answer is unknown (fetch failed, or a partial read didn't show it)."""
@@ -521,6 +557,10 @@ def confirm(o: dict, fetch, cache: dict, now: dt.datetime, leg: bool = False) ->
         return None
     r = min(match, key=lambda x: x["price"])
     fresh = {**o, "price": r["price"], "seen": now_ist().strftime("%d %b %H:%M")}
+    if not leg and o["source"] == "cleartrip" and o["kind"] == "through":
+        fresh.pop("discount", None)
+        fresh.pop("card_code", None)
+        fresh = card_price(fresh, active_codes or [])
     if not leg and o["kind"] == "through" and not time_ok(fresh, now):
         return None
     return fresh
@@ -531,6 +571,18 @@ def describe(o: dict) -> str:
     via = f"1 stop, {fmt_dur(o['lay'][0]) + ' at ' if o['lay'] else 'via '}{', '.join(o['via'])}" if o["stops"] else "nonstop"
     fl = f" ({' + '.join(o['flights'])})" if o.get("flights") else ""
     return f"{o['airline']}{fl}: {dep:%a %d %b %H:%M} -> {arr:%a %d %b %H:%M} ({fmt_dur(o['dur'])}, {via})"
+
+
+def coupon_details(o: dict) -> list[str]:
+    code = o.get("card_code")
+    if not code:
+        return []
+    lines = [f"  Cleartrip list price ₹{o['list_price']:,} for {ADULTS} adults, seen at {o['seen']} IST.",
+             f"  Apply {code} with {CARD_OFFERS[code]['card']} for ₹{o['discount']:,} instant off.",
+             f"  Effective price ₹{o['price']:,} for {ADULTS}. Please confirm the code applies at checkout."]
+    if code == "CTFKAXIS":
+        lines.append("  Once per card per product. The 5% Axis statement cashback comes later and is excluded above.")
+    return lines
 
 
 CAVEATS = {
@@ -547,8 +599,9 @@ def alert_email(o: dict, others: list[dict], unpriced: list[dict]) -> tuple[str,
         f"Fare at or below your target (₹{THRESHOLD:,} for 2, ₹{THRESHOLD // ADULTS:,} each). "
         "Seen twice: in the regular check, and again just now.", "",
         "  " + describe(o),
-        f"  ₹{o['price']:,} for {ADULTS} adults, seen on {o['source']} at {o.get('seen', '')} IST",
     ]
+    lines += coupon_details(o) or [
+        f"  ₹{o['price']:,} for {ADULTS} adults, seen on {o['source']} at {o.get('seen', '')} IST"]
     if o["kind"] in CAVEATS:
         lines += ["", "  " + CAVEATS[o["kind"]].format(final=o.get("final_dest") or "")]
     if o["kind"] == "self-transfer":
@@ -564,8 +617,10 @@ def alert_email(o: dict, others: list[dict], unpriced: list[dict]) -> tuple[str,
         "     isn't proof; two clean sessions agreeing is the real price.",
     ]
     if others:
-        lines += ["", "Other options in your window right now:"] + [
-            f"  ₹{x['price']:,}  {describe(x)}  [{KIND_LABEL[x['kind']]}, {x['source']}]" for x in others[:5]]
+        lines += ["", "Other options in your window right now:"]
+        for x in others[:5]:
+            lines.append(f"  ₹{x['price']:,}  {describe(x)}  [{KIND_LABEL[x['kind']]}, {x['source']}]")
+            lines.extend(coupon_details(x))
     if unpriced:
         lines += ["", "In your window but no price anywhere we can read (Google shows none, Cleartrip didn't have it):"] + [
             f"  {describe(x)}" for x in unpriced]
@@ -618,8 +673,27 @@ def mark_sweep(state: dict, name: str, ok: bool, now: dt.datetime) -> None:
     state.setdefault("sweeps", {}).setdefault(name, {})["ok_at" if ok else "fail_at"] = now.isoformat(timespec="minutes")
 
 
+def check_card_offers(fetch, state: dict, status: dict, now: dt.datetime) -> list[str]:
+    observed = state.setdefault("card_offers", {})
+    for code in CARD_OFFERS:
+        q = f"card-offer:{code}"
+        observed.setdefault(code, True)  # both pages were manually verified on the config date
+        if not sweep_due(state, q, CARD_OFFER_EVERY_H, now):
+            continue
+        try:
+            observed[code] = fetch.card_offer_active(code)
+            status[q] = "ok, active" if observed[code] else "inactive (code or discount missing)"
+            mark_sweep(state, q, True, now)
+        except Exception as e:
+            status[q] = f"FAIL {e}"
+            mark_sweep(state, q, False, now)
+    return [code for code in CARD_OFFERS if observed[code]]
+
+
 def slim(o: dict) -> dict:
-    return {k: o.get(k) for k in ("kind", "source", "price", "airline", "flights", "dep", "arr", "dur", "via")}
+    row = {k: o.get(k) for k in ("kind", "source", "price", "airline", "flights", "dep", "arr", "dur", "via")}
+    row.update({k: o[k] for k in ("list_price", "discount", "card_code") if k in o})
+    return row
 
 
 # ---------------------------------------------------------------- run
@@ -656,7 +730,7 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
         owed, checked, confirmed = False, False, []
         for cand in sorted((o for o in cands if o["price"] <= THRESHOLD), key=lambda o: o["price"]):
             try:  # re-check every candidate (each source is fetched once), then send the cheapest that held
-                fresh = confirm(cand, fetch, cache, now)
+                fresh = confirm(cand, fetch, cache, now, active_codes=active_codes)
                 checked = True
             except Exception as e:  # noqa: BLE001
                 status[f"confirm:{kind}"] = f"FAIL {e}"
@@ -713,9 +787,10 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                     errors.append(f"No fares at all for {date}: {status[google_status]}; fallback: {e}")
         in_window = dedupe([o for o in rows if time_ok(o, now)], by_source=True)
 
-        # 2. Cleartrip: price what Google can't (Air India); its other in-window fares are candidates too
+        # 2. Compare Cleartrip for every qualifying slot, including already-priced itineraries.
+        active_codes = check_card_offers(fetch, state, status, now)
         ct_rows: list[dict] = []
-        for date, slot in sorted({(o["dep"][:10], slot_of(o)) for o in in_window if o["price"] is None}):
+        for date, slot in sorted({(o["dep"][:10], slot_of(o)) for o in in_window}):
             try:
                 ct, meta = fetch.cleartrip(date, slot)
                 ct_rows += ct
@@ -732,6 +807,7 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                 status[f"cleartrip:{date}:{slot}"] = f"FAIL {e}"
         through = dedupe([o for o in in_window if o["price"] is not None] + [c for c in ct_rows if time_ok(c, now)],
                          by_source=True)
+        through = [card_price(o, active_codes) for o in through]
         unpriced = [o for o in dedupe(in_window) if o["price"] is None]
         offers += through
 
@@ -822,7 +898,7 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
     # 6. Health: email once on the 3rd failure in a row of anything we depend on, and on recovery
     health = state.setdefault("health", {})
     watched = {k: v for k, v in status.items()  # hidden-city per query, so one success can't mask another
-               if k == "self-transfer" or k.startswith(("google:", "cleartrip:", "confirm:", "hidden-city:"))}
+               if k == "self-transfer" or k.startswith(("google:", "cleartrip:", "confirm:", "hidden-city:", "card-offer:"))}
     watched["coverage"] = "FAIL " + "; ".join(errors) if errors else "ok"
     for k, v in watched.items():
         if v.startswith("skipped"):

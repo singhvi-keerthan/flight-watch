@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -206,7 +207,10 @@ class FakeFetch:
         raise RuntimeError("api not scripted")
 
     def cleartrip(self, *a, **k):
-        raise RuntimeError("cleartrip not scripted")
+        return [], {}
+
+    def card_offer_active(self, code):
+        return True
 
 
 class RunFlow(unittest.TestCase):
@@ -385,7 +389,8 @@ class RoundTwo(RunFlow):
         self.assertEqual(first_alert["sources"], [ct["refetch"]])
         self.assertFalse(read([google.copy()], 16000)["armed"])
         self.assertEqual(len(sent), 1)
-        self.assertTrue(read([google.copy()], 18000)["armed"])
+        self.assertFalse(read([google.copy()], 18000)["armed"])  # ₹16,740 after the instant discount
+        self.assertTrue(read([google.copy()], 19000)["armed"])
         read([google.copy()], 16000)
         self.assertEqual(len(sent), 2)
 
@@ -474,6 +479,8 @@ class FakeFC:
         self.pages, self.credits, self.deadline = list(pages), 0, None
 
     def call(self, body, timeout=0):
+        if "cleartrip.com" in body.get("url", ""):
+            raise RuntimeError("Cleartrip not scripted")  # leave the Google response queue intact
         p = self.pages.pop(0)
         if isinstance(p, Exception):
             raise p
@@ -627,6 +634,103 @@ class RoundThree(RunFlow):
         self.assertFalse(self.state()["alerts"]["hidden-city"]["armed"])
         w.run(fetch, NOW + dt.timedelta(hours=4), send=lambda s, b: None)
         self.assertTrue(self.state()["alerts"]["hidden-city"]["armed"])
+
+
+class CardOffers(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(patch.object(w, "DATA", Path(directory.name)))
+
+    def test_discount_applies_once_to_booking_and_only_to_cleartrip_through_fares(self):
+        raw = offer("2027-02-08T01:00", 300, 18008, source="cleartrip")
+        codes = list(w.CARD_OFFERS)
+        for price, discount in [(18008, 1261), (24000, 1500)]:
+            priced = w.card_price(dict(raw, price=price), codes)
+            self.assertEqual((priced["list_price"], priced["discount"], priced["price"], priced["card_code"]),
+                             (price, discount, price - discount, "CTFKAXIS"))
+        for source, kind in [("google", "through"), ("api", "through"), ("cleartrip", "self-transfer"),
+                             ("cleartrip", "hidden-city")]:
+            row = dict(raw, source=source, kind=kind)
+            self.assertEqual(w.card_price(row, codes), row)
+        self.assertIsNone(w.card_price(dict(raw, price=None), codes)["price"])
+        self.assertEqual(w.card_price(raw, ["HDFCREGALIACT"]), dict(raw, list_price=18008))
+        with patch.dict(w.CARD_OFFERS["HDFCREGALIACT"], eligible=True, pct=8):
+            priced = w.card_price(raw, codes)
+            self.assertEqual((priced["card_code"], priced["discount"]), ("HDFCREGALIACT", 1441))
+
+    def test_priced_indigo_slot_loads_once_then_rechecks_and_ranks_effective_prices(self):
+        date = w.DATES[1]
+        g = offer(date + "T03:15", 330, 16980)
+        ct = dict(g, source="cleartrip", refetch=["cleartrip", date, w.slot_of(g)])
+        fetch = RouteFetch({(date, "BLR", "UDR"): [g, offer(date + "T05:00", 200, 19500),
+                                                   offer(date + "T09:00", 120, 9000)]})
+        sent = []
+
+        def check(search, confirmed):
+            fetch.cleartrip = Mock(side_effect=[([dict(ct, price=p)], {}) for p in (search, confirmed)])
+            self.assertEqual(w.run(fetch, NOW, send=lambda s, b: sent.append((s, b))), 0)
+            self.assertEqual([c.args for c in fetch.cleartrip.call_args_list], [(date, w.slot_of(g))] * 2)
+            return w.load_state()["alerts"]["through"]["last"]
+
+        self.assertEqual(check(18000, 18200), 16926)
+        subject, body = sent[0]
+        self.assertIn("₹16,926 for 2", subject)
+        for detail in ("Cleartrip list price ₹18,200", "CTFKAXIS", "Flipkart Axis Bank credit card",
+                       "₹1,274 instant off", "Effective price ₹16,926", "5% Axis statement cashback",
+                       "confirm the code applies at checkout", "₹16,980"):
+            self.assertIn(detail, body)
+        history = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])
+        best = history["best"]["through"]
+        self.assertEqual((best["price"], best["list_price"], best["card_code"]), (16740, 18000, "CTFKAXIS"))
+        self.assertEqual(check(17900, 18300), 16926)  # fresh effective price is above target
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(check(18000, 18100), 16833)
+        self.assertIn("₹16,833", sent[1][0])
+
+    def test_offer_page_checks_code_and_rate_and_distinguishes_unreadable_pages(self):
+        fc = Mock()
+        live = w.Live(fc)
+        for code, terms in w.CARD_OFFERS.items():
+            for markdown, active in [(f"Use **{code}** for 7% off", True), (f"{code} for 17%", False),
+                                     ("7% off with OTHER", False), (code + "2 for 7%", False),
+                                     (f"[See 7% offer](https://example.org/{code})", False)]:
+                fc.call.return_value = {"markdown": markdown}
+                self.assertIs(live.card_offer_active(code), active)
+                fc.call.assert_called_with({"url": terms["url"], "formats": ["markdown"],
+                                            "onlyMainContent": True, "maxAge": 0})
+        for page in [{}, {"markdown": "  "}, {"markdown": "# Access denied"},
+                     {"markdown": "Unavailable", "metadata": {"statusCode": 503}}]:
+            fc.call.return_value = page
+            with self.assertRaises(RuntimeError):
+                live.card_offer_active("CTFKAXIS")
+
+    def test_weekly_checks_preserve_last_result_on_failure_and_retry_per_page(self):
+        axis, hdfc = "CTFKAXIS", "HDFCREGALIACT"
+        key = "card-offer:" + axis
+        fetch = RouteFetch({})
+        q = offer(w.DATES[1] + "T03:15", 300, 19000)
+        fetch.routes[(w.DATES[1], "BLR", "UDR")] = [q]
+        fetch.cleartrip = lambda date, slot: ([dict(q, source="cleartrip")], {})
+
+        def check(hour, results, codes, active, fails):
+            fetch.card_offer_active = Mock(side_effect=results)
+            self.assertEqual(w.run(fetch, NOW + dt.timedelta(hours=hour), send=lambda s, b: None), 0)
+            self.assertEqual([c.args[0] for c in fetch.card_offer_active.call_args_list], codes)
+            state = w.load_state()
+            self.assertIs(state["card_offers"][axis], active)
+            self.assertEqual(state["health"][key]["fails"], fails)
+            rec = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])
+            self.assertEqual(rec["best"]["through"]["price"], 17670 if active else 19000)
+            return rec["status"].get(key)
+
+        down = RuntimeError("page unavailable")
+        self.assertTrue(check(0, [down, True], [axis, hdfc], True, 1).startswith("FAIL"))
+        self.assertIsNone(check(2, [], [], True, 1))
+        self.assertIn("inactive", check(4, [False], [axis], False, 0))
+        self.assertIsNone(check(156, [True], [hdfc], False, 0))
+        self.assertTrue(check(160, [down], [axis], False, 1).startswith("FAIL"))
+        self.assertIn("active", check(164, [True], [axis], True, 0))
 
 
 class Api(unittest.TestCase):

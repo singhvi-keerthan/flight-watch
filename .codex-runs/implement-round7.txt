@@ -1,0 +1,11 @@
+Implemented `CTFKAXIS` pricing for Cleartrip one-ticket fares. A fixture-based alert confirmed that a ₹18,200 list price for two becomes ₹16,926 after the ₹1,274 instant discount. The 5% statement cashback stays outside the calculation.
+
+- [watch.py](/Users/keerthan.singhvi/flight-watch/watch.py) — `run`, `card_price`, and `confirm` compare every qualifying take-off slot, recheck the list price, and use the effective fare for ranking, threshold checks, and new lows. `alert_email` shows the breakdown and checkout reminder.
+- `Live.card_offer_active` and `check_card_offers` check each page every 156 hours. Missing terms deactivate the offer. An unreadable page preserves its last state and records `FAIL` for health tracking.
+- [tests/test_watch.py](/Users/keerthan.singhvi/flight-watch/tests/test_watch.py) — Added four regression tests covering eligibility, rounding and caps, slot loading, confirmed alert pricing, and weekly checks with failure recovery.
+
+`python3 -I -m unittest discover -s tests` — **77 tests passed**, including all 73 existing tests. The diff is uncommitted.
+
+**QUESTIONS FOR KEERTHAN**
+
+Does `HDFCREGALIACT` work with your Regalia Gold at checkout? The watcher monitors its page and leaves it out of pricing pending confirmation.
