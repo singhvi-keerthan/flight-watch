@@ -72,6 +72,16 @@ Credits: about 4 per run on average, plus the sweeps. Roughly 70/day, about 4.5k
 - Cleartrip lists bank-card offers (e.g. HSBC Taj 20%, HSBC TravelOne 15%, Flipkart Axis/SBI 11%);
   caps and eligibility aren't verified, and alerts ignore them (open question to Keerthan).
 
+## Later rulings (Keerthan, 2026-12-06)
+
+- **Repo is public** ("Make repo public"): his 5 private monitors already use about 2,530 Actions min/month
+  (estimated from run lengths), and a public repo's minutes are free. Checked before the switch: no
+  keys or passwords in any file or commit; the commit email is already public on his `wheredoigo` repo.
+- **Google + Cleartrip are enough** ("this should be fine as long as you can get the same flights"):
+  Google's full list held every in-window flight seen on MakeMyTrip, EaseMyTrip and Skyscanner
+  (Playwright check in a real Chrome window, same night). IndiGo fares were within ₹200–500 for 2 across
+  sites. Air India varied more: AI 05:00 → 12:00 was ₹20,658 on MakeMyTrip vs ₹24,508 on Cleartrip.
+
 ## My calls (Keerthan delegated setup/data; flip any of these)
 
 - GitHub Actions in a private repo, every 2h at :23 UTC. Not the Mac (it sleeps), not a Claude cloud task (tokens every run, results vary).

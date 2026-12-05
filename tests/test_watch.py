@@ -93,6 +93,12 @@ class ParseCleartrip(unittest.TestCase):
         r = [x for x in rows if x["flights"] == ["AI2802"]][0]
         self.assertEqual((r["dep"][:16], r["arr"][:16], r["price"]), ("2027-02-07T21:00", "2027-02-08T07:50", 20658))
 
+    def test_layout_b_reads_all_cards_including_hyphenated_nonstop(self):
+        rows = w.parse_cleartrip((FX / "cleartrip_B_2027-02-08_live.txt").read_text(), "2027-02-08")
+        self.assertEqual(len(rows), 22)
+        self.assertIn((["6E687"], "06:40", "08:55", 0, 22454),
+                      [(r["flights"], r["dep"][11:16], r["arr"][11:16], r["stops"], r["price"]) for r in rows])
+
     def test_fill_prices_matches_google_unpriced_row(self):
         g = [r for r in google_rows() if r["price"] is None and r["dep"][11:16] == "00:15" and r["arr"][11:16] == "07:50"]
         ct = w.parse_cleartrip((FX / "cleartrip_A_2027-02-08.txt").read_text(), "2027-02-08", slot="12 AM - 8 AM")

@@ -1,0 +1,5 @@
+**Change** — `watch.py:parse_cleartrip` and both card patterns (`CT_A`, `CT_B`) now accept `Non stop` and `Non-stop` in any case and map both to `stops=0`.
+
+**Test** — `tests/test_watch.py:test_layout_b_reads_all_cards_including_hyphenated_nonstop` reproduced the 21-offer failure. It now verifies all 22 offers, including 6E687, 06:40 → 08:55, nonstop at ₹22,454 for two.
+
+**Test run** — `python3 -I -m unittest discover -s tests` — 73 tests passed.

@@ -1,0 +1,5 @@
+You are the implementer on this repo (Claude reviews your diff). One live defect from the first production run:
+
+Cleartrip's compact card layout (CT_B in watch.py) writes a nonstop flight as "Non-stop" (hyphenated), e.g. "IndiGo\n6E-687\n06:40\n2h 15m\nNon-stop\n08:55\n₹11,227\n/Adult". CT_B only accepts "Non stop", so that card is dropped (the live run read 21 of 22 cards and reported Cleartrip as partial, which also counts against health). The real page is saved as tests/fixtures/cleartrip_B_2027-02-08_live.txt (page says "22 of 55 flights").
+
+Fix: accept "Non stop" and "Non-stop" (any case) in both card layouts, and map both to stops=0. Add a regression test: parse_cleartrip on that fixture returns 22 offers and includes 6E687 06:40->08:55 nonstop at ₹22,454 for 2. Minimal diff, stdlib only, do not touch README.md/workflow/data, do not commit. Run python3 -I -m unittest discover -s tests. Final message: change (file:function), test, test-run line. Owner-only decisions: list under QUESTIONS FOR KEERTHAN, do not decide.

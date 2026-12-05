@@ -183,10 +183,10 @@ _DUR = r"(\d+h(?: \d+m)?|\d+m)"
 _ARRDATE = r"(?:(\+\d days?|\d{1,2} [A-Z][a-z]{2})\n)?"
 # Layout A: "IndiGo / 6E 5205, 6E 6794 / 03:15 / Bengaluru / 5h 30m / 1 stop at BOM / 08:45 / [9 Feb] / Udaipur / ₹10,652 / /adult"
 CT_A = (_AIRLINES + r"\n((?:[0-9A-Z]{2} \d+)(?:, [0-9A-Z]{2} \d+)*)\n(\d\d:\d\d)\n{o}\n" + _DUR +
-        r"\n(Non stop|\d stops?(?: at [A-Z]{3}(?:, [A-Z]{3})*)?)\n(\d\d:\d\d)\n" + _ARRDATE + r"{d}\n₹([\d,]+)\n/adult")
+        r"\n(Non[ -]stop|\d stops?(?: at [A-Z]{3}(?:, [A-Z]{3})*)?)\n(\d\d:\d\d)\n" + _ARRDATE + r"{d}\n₹([\d,]+)\n/adult")
 # Layout B: "Air India / AI-2802 / 21:00 / 10h 50m / 1 stop / 07:50 / [+1 day] / ₹10,329 / /Adult"
 CT_B = re.compile(_AIRLINES + r"\n([0-9A-Z]{2}-\d+)\n(\d\d:\d\d)\n" + _DUR +
-                  r"\n(Non stop|\d stops?)\n(\d\d:\d\d)\n" + _ARRDATE + r"₹([\d,]+)\n/adult", re.I)
+                  r"\n(Non[ -]stop|\d stops?)\n(\d\d:\d\d)\n" + _ARRDATE + r"₹([\d,]+)\n/adult", re.I)
 
 
 def parse_cleartrip(text: str, date: str, origin: str = ORIGIN, dest: str = DEST, link: str = "",
@@ -221,7 +221,7 @@ def parse_cleartrip(text: str, date: str, origin: str = ORIGIN, dest: str = DEST
             "price": int(price.replace(",", "")) * ADULTS,
             "airline": airline, "flights": fl,
             "dep": d0.isoformat(), "arr": a.isoformat(), "dur": minutes,
-            "stops": 0 if stops.lower() == "non stop" else int(stops[0]),
+            "stops": int(stops[0]) if stops[0].isdigit() else 0,
             "via": via, "lay": [], "origin": origin, "dest": dest, "link": link or cleartrip_url(date, origin, dest),
             "refetch": ["cleartrip", date, slot],
         })
