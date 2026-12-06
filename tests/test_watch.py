@@ -1,5 +1,6 @@
 """Tests for watch.py. Fixtures are real pages captured 2026-12-06. Run: python3 -I -m unittest discover -s tests"""
 import datetime as dt
+import io
 import json
 import os
 import sys
@@ -223,6 +224,8 @@ class RunFlow(unittest.TestCase):
 
     def skip_sweeps(self, extra=None):
         sweeps = {"self-transfer": {"ok_at": NOW.isoformat()}}
+        for code in w.CARD_OFFERS:
+            sweeps[f"card-offer:{code}"] = {"ok_at": NOW.isoformat()}
         for d in w.DATES:
             for f in w.HIDDEN_CITY_DESTS:
                 sweeps[f"hidden-city:{f}:{d}"] = {"ok_at": NOW.isoformat()}
@@ -578,7 +581,69 @@ class RoundThree(RunFlow):
     def setUp(self):
         super().setUp()
         self.labels = json.loads((FX / "google_2027-02-08.json").read_text())["labels"]
-        w.time.sleep = lambda s: None  # no real waits between scripted attempts
+        self.enterContext(patch.object(w.time, "sleep", lambda s: None))  # no real waits between scripted attempts
+
+    def test_slow_oops_retry_preserves_through_alert(self):
+        feb7, feb8 = w.DATES
+        fare = self.labels[1].replace("21094", "16000")
+        ct_page = (FX / "cleartrip_A_2027-02-08.txt").read_text()
+        for due in [list(w.CARD_OFFERS), ["HDFCREGALIACT"], []]:
+            with self.subTest(due=due):
+                self.skip_sweeps()
+                state = self.state()
+                for code in due:
+                    del state["sweeps"][f"card-offer:{code}"]
+                w.save_state(state)
+                elapsed = bad_date_calls = 0
+
+                def advance(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                def wire(req, timeout):
+                    nonlocal bad_date_calls
+                    body = json.loads(req.data)
+                    url = body.get("url")
+                    if "alexandria" in body:
+                        advance(8)
+                        data = {"alexandria": [{"data": {"price_scope": "one_way_total", "query": {"currency": "INR"},
+                                                         "flights": []}}]}
+                    elif url in (w.google_url(feb7, "BLR", "UDR", 1), w.google_url(feb8, "BLR", "UDR", 1)):
+                        oops = url == w.google_url(feb7, "BLR", "UDR", 1)
+                        if oops:
+                            bad_date_calls += 1
+                            if bad_date_calls > 3:
+                                advance(timeout)
+                                raise TimeoutError("read timed out")
+                        advance(23 if oops else 22)
+                        page = {"oops": oops, "none": oops, "results": None if oops else "1", "labels": [] if oops else [fare]}
+                        data = {"actions": {"javascriptReturns": [{"value": "clicked"}, {"value": json.dumps(page)}]}}
+                    elif "all-offers" in url:
+                        advance(2)
+                        data = {"markdown": "7% CTFKAXIS HDFCREGALIACT"}
+                    elif url == w.cleartrip_url(feb8):
+                        advance(18)
+                        data = {"actions": {"javascriptReturns": [{"value": "ok"}, {"value": ct_page}]}}
+                    else:
+                        raise AssertionError(f"Unexpected URL {url}")
+                    return io.BytesIO(json.dumps({"success": True, "data": data}).encode())
+
+                send = Mock()
+                with patch.object(w.time, "monotonic", lambda: elapsed), patch.object(w.time, "sleep", advance), \
+                     patch.object(w, "GOOGLE_SECOND_TRY_WAIT_S", 60), patch.object(w.urllib.request, "urlopen", wire):
+                    self.assertEqual(w.run(w.Live(w.Firecrawl("test")), NOW, send), 0)
+                send.assert_called_once()
+                self.assertIn("₹16,000", send.call_args.args[0])
+                status = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])["status"]
+                self.assertEqual(status["confirm:through"], "ok")
+                self.assertEqual(status[f"cleartrip:{feb8}:12 AM - 8 AM"], "ok, priced 0")
+                for code in due:
+                    self.assertEqual(status[f"card-offer:{code}"], "ok, active")
+                if due:
+                    self.assertEqual(bad_date_calls, 3)
+                else:
+                    self.assertGreater(bad_date_calls, 3)
+                self.assertLess(elapsed, w.RUN_BUDGET_S)
 
     def test_unparsed_row_makes_the_read_partial(self):
         bad = "From 999 Indian rupees. A label format nobody has seen. Select flight"
