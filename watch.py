@@ -46,6 +46,7 @@ HIDDEN_CITY_EVERY_H = 156   # 6.5 days
 RETRY_FAILED_SWEEP_H = 4
 FAIL_ALERT_AFTER = 3
 RUN_BUDGET_S = 15 * 60      # workflow timeout is 20 min; leave room to save and commit
+GOOGLE_SECOND_TRY_WAIT_S = 60  # pause before re-reading a main Google page that failed every attempt
 SWEEP_START_BY_S = 7 * 60   # don't start optional sweeps after this
 
 CITY = {"BLR": "Bengaluru", "UDR": "Udaipur"}
@@ -764,19 +765,42 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
         # 1. Main check: Google full list for both dates (fallback: structured first page)
         rows: list[dict] = []
         complete = True
+        failed: dict[str, str] = {}
         for date in DATES:
-            google_status = f"google:{date}"
             try:
                 got, meta = fetch.google(date, ORIGIN, DEST, MAX_STOPS)
+            except Exception as e:  # noqa: BLE001 - every failure is reported, none is fatal
+                failed[date] = f"FAIL {e}"
+                continue
+            rows += got
+            if not meta.get("partial"):
+                status[f"google:{date}"] = "ok"
+                complete_reads.append(["google", date, ORIGIN, DEST, MAX_STOPS])
+                complete_reads.append(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"])
+            else:
+                status[f"google:{date}"] = f"partial ({meta['partial']})"
+        if failed:
+            # Google's "Oops" comes in windows (2026-12-06: 9 straight failures for Feb 8 across 3 runs, each run's
+            # 3 attempts ~30 s apart; a fresh sequence failed twice, then worked 45 s later). One more pass after a
+            # pause, before settling for the first-page fallback.
+            time.sleep(GOOGLE_SECOND_TRY_WAIT_S)
+            for date, first in failed.items():
+                try:
+                    got, meta = fetch.google(date, ORIGIN, DEST, MAX_STOPS)
+                except Exception as e:  # noqa: BLE001
+                    status[f"google:{date}"] = f"{first}; second try: {e}" if str(e) not in first else first
+                    continue
                 rows += got
                 if not meta.get("partial"):
-                    status[google_status] = "ok"
+                    status[f"google:{date}"] = "ok (second try)"
                     complete_reads.append(["google", date, ORIGIN, DEST, MAX_STOPS])
                     complete_reads.append(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"])
-                    continue
-                status[google_status] = f"partial ({meta['partial']})"
-            except Exception as e:  # noqa: BLE001 - every failure is reported, none is fatal
-                status[google_status] = f"FAIL {e}"
+                else:
+                    status[f"google:{date}"] = f"partial ({meta['partial']}, second try)"
+        for date in DATES:
+            google_status = f"google:{date}"
+            if status[google_status].startswith("ok"):
+                continue
             complete = False
             try:
                 rows += refetch_rows(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"], fetch)
