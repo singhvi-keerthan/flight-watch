@@ -13,8 +13,6 @@ sys.path.insert(0, str(HERE.parent))
 os.environ["FW_DATA"] = tempfile.mkdtemp()
 import watch as w  # noqa: E402
 
-w.GOOGLE_SECOND_TRY_WAIT_S = 0  # no real wait in tests
-
 FX = HERE / "fixtures"
 NOW = dt.datetime(2026, 12, 6, 2, 0, tzinfo=w.IST)
 FEB8 = ["google", "2027-02-08", "BLR", "UDR", 1]
@@ -305,89 +303,6 @@ class RunFlow(unittest.TestCase):
         self.assertEqual(len([s for s in sent[n:] if "google:2027-02-07 failing" in s]), 0)  # once per streak
         w.run(FakeFetch([[], []]), NOW, send=lambda s, b: sent.append(s))
         self.assertTrue(any("google:2027-02-07 working again" in s for s in sent))
-
-    class OopsOnce(FakeFetch):
-        """Main BLR-UDR read for Feb 8 shows Google's "Oops" on the first call only; logs every call."""
-        def google(self, date, origin, dest, max_stops=None):
-            if (date, origin, dest) == ("2027-02-08", "BLR", "UDR") and not any(
-                    c[:2] == ("google", date) for c in self.calls):
-                self.calls.append(("google", date, origin, dest))
-                raise RuntimeError("Google: 'Oops, something went wrong'")
-            return super().google(date, origin, dest, max_stops)
-
-    def main_reads(self, fetch):
-        return [c[1] if c[0] == "google" else ("api", c[1]) for c in fetch.calls
-                if (c[0] == "google" and c[2:] == ("BLR", "UDR")) or c[0] == "api"]
-
-    def test_google_oops_gets_a_second_pass_after_the_fallback(self):
-        # 2026-12-06: Google's "Oops" came in windows; 3 quick attempts all failed while a try ~45 s later worked
-        fetch = self.OopsOnce([[], [offer("2027-02-08T01:00", 465, 21094)]])
-        self.assertEqual(w.run(fetch, NOW, send=lambda s, b: None), 0)  # fallback's failure no longer an error
-        self.assertEqual(self.main_reads(fetch)[:4], ["2027-02-07", "2027-02-08", ("api", "2027-02-08"), "2027-02-08"])
-        st = self.state()
-        self.assertEqual(st["health"]["google:2027-02-08"]["fails"], 0)
-        self.assertEqual(st["health"]["coverage"]["fails"], 0)
-        rec = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])
-        self.assertEqual(rec["best"]["through"]["price"], 21094)
-
-    def test_google_oops_twice_counts_as_one_failure(self):
-        class Broken(FakeFetch):
-            def google(self, date, origin, dest, max_stops=None):
-                self.calls.append(("google", date, origin, dest))
-                raise RuntimeError("Google: 'Oops, something went wrong'")
-        fetch = Broken([])
-        w.run(fetch, NOW, send=lambda s, b: None)
-        self.assertEqual(self.main_reads(fetch)[:6], ["2027-02-07", ("api", "2027-02-07"), "2027-02-08",
-                                                      ("api", "2027-02-08"), "2027-02-07", "2027-02-08"])
-        h = self.state()["health"]
-        self.assertEqual(h["google:2027-02-08"]["fails"], 1)
-        self.assertIn("again", h["google:2027-02-08"]["last_error"])
-        self.assertEqual(h["coverage"]["fails"], 1)  # still "no fares at all" for both dates
-
-    def test_no_second_pass_in_a_sweep_run(self):
-        st = self.state()
-        del st["sweeps"]["self-transfer"]  # self-transfer sweep due this run
-        (w.DATA / "state.json").write_text(json.dumps(st))
-        fetch = self.OopsOnce([])
-        w.run(fetch, NOW, send=lambda s, b: None)
-        self.assertEqual([c for c in self.main_reads(fetch) if c == "2027-02-08"], ["2027-02-08"])
-        self.assertTrue(self.state()["health"]["google:2027-02-08"]["fails"])
-
-    def test_no_second_pass_late_in_the_run(self):
-        old = w.GOOGLE_SECOND_TRY_BY_S
-        w.GOOGLE_SECOND_TRY_BY_S = 0
-        try:
-            fetch = self.OopsOnce([])
-            w.run(fetch, NOW, send=lambda s, b: None)
-        finally:
-            w.GOOGLE_SECOND_TRY_BY_S = old
-        self.assertEqual([c for c in self.main_reads(fetch) if c == "2027-02-08"], ["2027-02-08"])
-
-    def test_no_second_pass_for_other_failures(self):
-        class Timeout(FakeFetch):
-            def google(self, date, origin, dest, max_stops=None):
-                self.calls.append(("google", date, origin, dest))
-                raise RuntimeError("Firecrawl: timeout")
-        fetch = Timeout([])
-        w.run(fetch, NOW, send=lambda s, b: None)
-        self.assertEqual([c for c in self.main_reads(fetch) if not isinstance(c, tuple)][:2],
-                         ["2027-02-07", "2027-02-08"])
-        self.assertEqual(len([c for c in self.main_reads(fetch) if c == "2027-02-08"]), 1)
-
-    def test_partial_second_pass_still_counts_against_health(self):
-        class OopsThenPartial(self.OopsOnce):
-            def google(self, date, origin, dest, max_stops=None):
-                rows, meta = super().google(date, origin, dest, max_stops)
-                if (date, origin, dest) == ("2027-02-08", "BLR", "UDR"):
-                    return [offer("2027-02-08T01:00", 465, 21094)], {"rows": 1, "partial": "1 of 96 rows read"}
-                return rows, meta
-        fetch = OopsThenPartial([])
-        w.run(fetch, NOW, send=lambda s, b: None)
-        h = self.state()["health"]["google:2027-02-08"]
-        self.assertEqual(h["fails"], 1)
-        self.assertIn("second try", h["last_error"])
-        rec = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])
-        self.assertEqual(rec["best"]["through"]["price"], 21094)  # the rows it did read are kept
 
     def test_partial_google_read_counts_against_health(self):
         class Partial(FakeFetch):

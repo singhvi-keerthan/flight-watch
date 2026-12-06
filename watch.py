@@ -46,8 +46,6 @@ HIDDEN_CITY_EVERY_H = 156   # 6.5 days
 RETRY_FAILED_SWEEP_H = 4
 FAIL_ALERT_AFTER = 3
 RUN_BUDGET_S = 15 * 60      # workflow timeout is 20 min; leave room to save and commit
-GOOGLE_SECOND_TRY_WAIT_S = 60  # pause before re-reading a main Google page that showed "Oops" on every attempt
-GOOGLE_SECOND_TRY_BY_S = 5 * 60  # ...and only if the run is younger than this (see run() step 1b)
 SWEEP_START_BY_S = 7 * 60   # don't start optional sweeps after this
 
 CITY = {"BLR": "Bengaluru", "UDR": "Udaipur"}
@@ -671,13 +669,6 @@ def sweep_due(state: dict, name: str, every_h: float, now: dt.datetime) -> bool:
     return not ok_at or (now - parse_iso(ok_at)).total_seconds() >= every_h * 3600
 
 
-def any_sweep_due(state: dict, now: dt.datetime) -> bool:
-    """True when this run will spend its time on an optional sweep (steps 4-5)."""
-    return sweep_due(state, "self-transfer", SELF_TRANSFER_EVERY_H, now) or any(
-        sweep_due(state, f"hidden-city:{final}:{date}", HIDDEN_CITY_EVERY_H, now)
-        for date in DATES for final in HIDDEN_CITY_DESTS)
-
-
 def mark_sweep(state: dict, name: str, ok: bool, now: dt.datetime) -> None:
     state.setdefault("sweeps", {}).setdefault(name, {})["ok_at" if ok else "fail_at"] = now.isoformat(timespec="minutes")
 
@@ -773,8 +764,6 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
         # 1. Main check: Google full list for both dates (fallback: structured first page)
         rows: list[dict] = []
         complete = True
-        oops: list[str] = []
-        no_fares: dict[str, str] = {}
         for date in DATES:
             google_status = f"google:{date}"
             try:
@@ -788,8 +777,6 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                 status[google_status] = f"partial ({meta['partial']})"
             except Exception as e:  # noqa: BLE001 - every failure is reported, none is fatal
                 status[google_status] = f"FAIL {e}"
-                if "Oops" in str(e):
-                    oops.append(date)
             complete = False
             try:
                 rows += refetch_rows(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"], fetch)
@@ -797,32 +784,7 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
             except Exception as e:  # noqa: BLE001
                 status[f"api:{date}"] = f"FAIL {e}"
                 if status[google_status].startswith("FAIL"):
-                    no_fares[date] = f"No fares at all for {date}: {status[google_status]}; fallback: {e}"
-
-        # 1b. Google's "Oops" comes in windows: 2026-12-05/06 Feb 8 failed all 3 attempts (~30 s apart) in 3 runs in
-        #     a row while Feb 7 read fine; a fresh sequence failed twice, then read all 96 rows ~45 s later. So re-read an
-        #     Oops date once more after a pause, but only in a run with no optional sweep due and time to spare: those
-        #     runs took ~200 s of the 900 s budget, sweep runs 748-842 s. The fallback above already ran, so a failed
-        #     second pass costs nothing but time, and no sweep, fallback or alert waits for it.
-        if oops and not any_sweep_due(state, now) and time.monotonic() - t0 < GOOGLE_SECOND_TRY_BY_S:
-            time.sleep(GOOGLE_SECOND_TRY_WAIT_S)
-            for date in oops:
-                google_status = f"google:{date}"
-                try:
-                    got, meta = fetch.google(date, ORIGIN, DEST, MAX_STOPS)
-                except Exception as e:  # noqa: BLE001
-                    status[google_status] += f"; again {GOOGLE_SECOND_TRY_WAIT_S} s later: {e}"
-                    continue
-                rows += got
-                no_fares.pop(date, None)
-                if meta.get("partial"):
-                    status[google_status] = f"partial ({meta['partial']}; read on the second try)"
-                else:
-                    status[google_status] = "ok (second try)"
-                    complete_reads.append(["google", date, ORIGIN, DEST, MAX_STOPS])
-                    complete_reads.append(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"])
-            complete = all(status[f"google:{d}"].startswith("ok") for d in DATES)
-        errors += no_fares.values()
+                    errors.append(f"No fares at all for {date}: {status[google_status]}; fallback: {e}")
         in_window = dedupe([o for o in rows if time_ok(o, now)], by_source=True)
 
         # 2. Compare Cleartrip for every qualifying slot, including already-priced itineraries.
