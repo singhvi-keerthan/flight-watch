@@ -46,6 +46,8 @@ HIDDEN_CITY_EVERY_H = 156   # 6.5 days
 RETRY_FAILED_SWEEP_H = 4
 FAIL_ALERT_AFTER = 3
 RUN_BUDGET_S = 15 * 60      # workflow timeout is 20 min; leave room to save and commit
+GOOGLE_SECOND_TRY_WAIT_S = 60  # pause before re-reading a main Google page that showed "Oops" on all three attempts
+GOOGLE_SECOND_TRY_BY_S = 5 * 60  # ...and only if the run is younger than this (see run() step 1b)
 SWEEP_START_BY_S = 7 * 60   # don't start optional sweeps after this
 
 CITY = {"BLR": "Bengaluru", "UDR": "Udaipur"}
@@ -399,6 +401,10 @@ G_GRAB = r"""(()=>{const s=[],seen=new Set();document.querySelectorAll('[aria-la
 CT_CLICK = r"""(()=>{const w=%s;const el=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&(e.textContent||'').trim()===w);if(!el)return 'missing';(el.closest('label,[role=checkbox],button,li,div')||el).click();return 'ok'})()"""
 
 
+class GoogleOops(RuntimeError):
+    """Google showed its Oops page on every attempt."""
+
+
 class Live:
     def __init__(self, fc: Firecrawl):
         self.fc = fc
@@ -428,7 +434,9 @@ class Live:
         last, results = "", None
         seen: dict[str, dict] = {}
         unparsed = set()
-        for attempt in range(3):  # Google intermittently serves "Oops, something went wrong"
+        attempts = range(3)
+        oops_count = 0
+        for attempt in attempts:  # Google intermittently serves "Oops, something went wrong"
             if attempt:
                 time.sleep(10)
             try:
@@ -441,6 +449,7 @@ class Live:
                 continue
             g = json.loads(js[-1]["value"])
             if g["oops"]:
+                oops_count += 1
                 last = "Google: 'Oops, something went wrong'"
                 continue
             if not g["labels"]:
@@ -470,6 +479,8 @@ class Live:
             last = f"{len(seen)} of {results or len(seen) + len(unparsed)} rows read"
         if seen:
             return list(seen.values()), {"rows": len(seen), "results": results, "partial": last}
+        if oops_count == len(attempts):
+            raise GoogleOops(last)
         raise RuntimeError(last)
 
     def api(self, date: str, origin: str, dest: str, **opts) -> dict:
@@ -669,6 +680,14 @@ def sweep_due(state: dict, name: str, every_h: float, now: dt.datetime) -> bool:
     return not ok_at or (now - parse_iso(ok_at)).total_seconds() >= every_h * 3600
 
 
+def any_sweep_due(state: dict, now: dt.datetime) -> bool:
+    """True when a sweep or card-offer check is due this run."""
+    return sweep_due(state, "self-transfer", SELF_TRANSFER_EVERY_H, now) or any(
+        sweep_due(state, f"hidden-city:{final}:{date}", HIDDEN_CITY_EVERY_H, now)
+        for date in DATES for final in HIDDEN_CITY_DESTS) or any(
+        sweep_due(state, f"card-offer:{code}", CARD_OFFER_EVERY_H, now) for code in CARD_OFFERS)
+
+
 def mark_sweep(state: dict, name: str, ok: bool, now: dt.datetime) -> None:
     state.setdefault("sweeps", {}).setdefault(name, {})["ok_at" if ok else "fail_at"] = now.isoformat(timespec="minutes")
 
@@ -703,8 +722,9 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
     if now > WIN_END:
         print(f"Trip window ended {WIN_END:%d %b %H:%M} IST; nothing to check. Disable the workflow.")
         return 0
-    if getattr(fetch, "fc", None) is not None:
-        fetch.fc.deadline = t0 + RUN_BUDGET_S
+    fc = getattr(fetch, "fc", None)
+    if fc is not None:
+        fc.deadline = t0 + RUN_BUDGET_S
     state = load_state()
     status: dict[str, str] = {}
     errors: list[str] = []
@@ -764,6 +784,8 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
         # 1. Main check: Google full list for both dates (fallback: structured first page)
         rows: list[dict] = []
         complete = True
+        oops: list[str] = []
+        no_fares: dict[str, str] = {}
         for date in DATES:
             google_status = f"google:{date}"
             try:
@@ -777,6 +799,8 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                 status[google_status] = f"partial ({meta['partial']})"
             except Exception as e:  # noqa: BLE001 - every failure is reported, none is fatal
                 status[google_status] = f"FAIL {e}"
+                if isinstance(e, GoogleOops):
+                    oops.append(date)
             complete = False
             try:
                 rows += refetch_rows(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"], fetch)
@@ -784,7 +808,42 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
             except Exception as e:  # noqa: BLE001
                 status[f"api:{date}"] = f"FAIL {e}"
                 if status[google_status].startswith("FAIL"):
-                    errors.append(f"No fares at all for {date}: {status[google_status]}; fallback: {e}")
+                    no_fares[date] = f"No fares at all for {date}: {status[google_status]}; fallback: {e}"
+
+        # 1b. Google's "Oops" comes in windows: 2026-12-05/06 Feb 8 failed all 3 attempts (~30 s apart) in 3 runs in
+        #     a row while Feb 7 read fine; a fresh sequence failed twice, then read all 96 rows ~45 s later. Re-read a
+        #     date only if all three attempts showed Oops. Sweep runs used 748-842 s, so skip those and due card checks.
+        if oops and not any_sweep_due(state, now) and time.monotonic() - t0 < GOOGLE_SECOND_TRY_BY_S:
+            # Reserve the longest observed non-sweep run (202 s), a final in-flight call (120 s),
+            # and its remaining retry sleeps (8 s in Firecrawl.call and 2 x 10 s in Live.google).
+            cutoff = t0 + RUN_BUDGET_S - 202 - 120 - 28
+            if fc is not None:
+                original_deadline = fc.deadline
+                fc.deadline = cutoff
+            try:
+                time.sleep(GOOGLE_SECOND_TRY_WAIT_S)
+                for date in oops:
+                    if time.monotonic() > cutoff:
+                        break
+                    google_status = f"google:{date}"
+                    try:
+                        got, meta = fetch.google(date, ORIGIN, DEST, MAX_STOPS)
+                    except Exception as e:  # noqa: BLE001
+                        status[google_status] += f"; again {GOOGLE_SECOND_TRY_WAIT_S} s later: {e}"
+                        continue
+                    rows += got
+                    no_fares.pop(date, None)
+                    if meta.get("partial"):
+                        status[google_status] = f"partial ({meta['partial']}; read on the second try)"
+                    else:
+                        status[google_status] = "ok (second try)"
+                        complete_reads.append(["google", date, ORIGIN, DEST, MAX_STOPS])
+                        complete_reads.append(["api", date, ORIGIN, DEST, {"max_stops": MAX_STOPS}, "through"])
+            finally:
+                if fc is not None:
+                    fc.deadline = original_deadline
+            complete = all(status[f"google:{d}"].startswith("ok") for d in DATES)
+        errors += no_fares.values()
         in_window = dedupe([o for o in rows if time_ok(o, now)], by_source=True)
 
         # 2. Compare Cleartrip for every qualifying slot, including already-priced itineraries.
@@ -924,7 +983,6 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                     continue
             h.update(fails=0, alerted=False)
 
-    fc = getattr(fetch, "fc", None)
     record = {
         "ts": now.isoformat(timespec="minutes"), "status": status, "credits": getattr(fc, "credits", None),
         "seconds": round(time.monotonic() - t0),

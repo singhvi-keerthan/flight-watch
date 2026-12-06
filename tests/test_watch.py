@@ -1,5 +1,6 @@
 """Tests for watch.py. Fixtures are real pages captured 2026-12-06. Run: python3 -I -m unittest discover -s tests"""
 import datetime as dt
+import io
 import json
 import os
 import sys
@@ -12,6 +13,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 os.environ["FW_DATA"] = tempfile.mkdtemp()
 import watch as w  # noqa: E402
+
+w.GOOGLE_SECOND_TRY_WAIT_S = 0  # no real wait in tests
 
 FX = HERE / "fixtures"
 NOW = dt.datetime(2026, 12, 6, 2, 0, tzinfo=w.IST)
@@ -221,6 +224,8 @@ class RunFlow(unittest.TestCase):
 
     def skip_sweeps(self, extra=None):
         sweeps = {"self-transfer": {"ok_at": NOW.isoformat()}}
+        for code in w.CARD_OFFERS:
+            sweeps[f"card-offer:{code}"] = {"ok_at": NOW.isoformat()}
         for d in w.DATES:
             for f in w.HIDDEN_CITY_DESTS:
                 sweeps[f"hidden-city:{f}:{d}"] = {"ok_at": NOW.isoformat()}
@@ -253,7 +258,7 @@ class RunFlow(unittest.TestCase):
 
         class Broken(FakeFetch):
             def google(self, *a, **k):
-                raise RuntimeError("Google: 'Oops, something went wrong'")
+                raise w.GoogleOops("Google: 'Oops, something went wrong'")
         self.assertEqual(w.run(Broken([]), NOW, send=lambda s, b: None), 1)
         self.assertFalse(self.state()["alerts"]["through"]["armed"])
 
@@ -293,7 +298,7 @@ class RunFlow(unittest.TestCase):
     def test_health_alert_on_third_failure_then_recovery(self):
         class Broken(FakeFetch):
             def google(self, *a, **k):
-                raise RuntimeError("Google: 'Oops, something went wrong'")
+                raise w.GoogleOops("Google: 'Oops, something went wrong'")
         sent = []
         for _ in range(3):
             w.run(Broken([]), NOW, send=lambda s, b: sent.append(s))
@@ -303,6 +308,96 @@ class RunFlow(unittest.TestCase):
         self.assertEqual(len([s for s in sent[n:] if "google:2027-02-07 failing" in s]), 0)  # once per streak
         w.run(FakeFetch([[], []]), NOW, send=lambda s, b: sent.append(s))
         self.assertTrue(any("google:2027-02-07 working again" in s for s in sent))
+
+    class OopsOnce(FakeFetch):
+        """Main BLR-UDR read for Feb 8 shows Google's "Oops" on the first call only; logs every call."""
+        def google(self, date, origin, dest, max_stops=None):
+            if (date, origin, dest) == ("2027-02-08", "BLR", "UDR") and not any(
+                    c[:2] == ("google", date) for c in self.calls):
+                self.calls.append(("google", date, origin, dest))
+                raise w.GoogleOops("Google: 'Oops, something went wrong'")
+            return super().google(date, origin, dest, max_stops)
+
+    def main_reads(self, fetch):
+        return [c[1] if c[0] == "google" else ("api", c[1]) for c in fetch.calls
+                if (c[0] == "google" and c[2:] == ("BLR", "UDR")) or c[0] == "api"]
+
+    def test_google_oops_gets_a_second_pass_after_the_fallback(self):
+        # 2026-12-06: Google's "Oops" came in windows; 3 quick attempts all failed while a try ~45 s later worked
+        fetch = self.OopsOnce([[], [offer("2027-02-08T01:00", 465, 21094)]])
+        self.assertEqual(w.run(fetch, NOW, send=lambda s, b: None), 0)  # fallback's failure no longer an error
+        self.assertEqual(self.main_reads(fetch)[:4], ["2027-02-07", "2027-02-08", ("api", "2027-02-08"), "2027-02-08"])
+        st = self.state()
+        self.assertEqual(st["health"]["google:2027-02-08"]["fails"], 0)
+        self.assertEqual(st["health"]["coverage"]["fails"], 0)
+        rec = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(rec["best"]["through"]["price"], 21094)
+
+    def test_google_oops_twice_counts_as_one_failure(self):
+        class Broken(FakeFetch):
+            def google(self, date, origin, dest, max_stops=None):
+                self.calls.append(("google", date, origin, dest))
+                raise w.GoogleOops("Google: 'Oops, something went wrong'")
+        fetch = Broken([])
+        w.run(fetch, NOW, send=lambda s, b: None)
+        self.assertEqual(self.main_reads(fetch)[:6], ["2027-02-07", ("api", "2027-02-07"), "2027-02-08",
+                                                      ("api", "2027-02-08"), "2027-02-07", "2027-02-08"])
+        h = self.state()["health"]
+        self.assertEqual(h["google:2027-02-08"]["fails"], 1)
+        self.assertIn("again", h["google:2027-02-08"]["last_error"])
+        self.assertEqual(h["coverage"]["fails"], 1)  # still "no fares at all" for both dates
+
+    def test_no_second_pass_in_a_sweep_run(self):
+        st = self.state()
+        del st["sweeps"]["self-transfer"]  # self-transfer sweep due this run
+        (w.DATA / "state.json").write_text(json.dumps(st))
+        fetch = self.OopsOnce([])
+        w.run(fetch, NOW, send=lambda s, b: None)
+        self.assertEqual([c for c in self.main_reads(fetch) if c == "2027-02-08"], ["2027-02-08"])
+        self.assertTrue(self.state()["health"]["google:2027-02-08"]["fails"])
+
+    def test_no_second_pass_late_in_the_run(self):
+        old = w.GOOGLE_SECOND_TRY_BY_S
+        w.GOOGLE_SECOND_TRY_BY_S = 0
+        try:
+            fetch = self.OopsOnce([])
+            w.run(fetch, NOW, send=lambda s, b: None)
+        finally:
+            w.GOOGLE_SECOND_TRY_BY_S = old
+        self.assertEqual([c for c in self.main_reads(fetch) if c == "2027-02-08"], ["2027-02-08"])
+
+    def test_no_second_pass_for_other_failures(self):
+        class Timeout(FakeFetch):
+            def google(self, date, origin, dest, max_stops=None):
+                self.calls.append(("google", date, origin, dest))
+                raise RuntimeError("Firecrawl: timeout")
+        fetch = Timeout([])
+        w.run(fetch, NOW, send=lambda s, b: None)
+        self.assertEqual([c for c in self.main_reads(fetch) if not isinstance(c, tuple)][:2],
+                         ["2027-02-07", "2027-02-08"])
+        self.assertEqual(len([c for c in self.main_reads(fetch) if c == "2027-02-08"]), 1)
+
+    def test_plain_runtime_error_with_oops_gets_no_second_pass(self):
+        fetch = FakeFetch([])
+        with patch.object(fetch, "google", side_effect=RuntimeError("Google: 'Oops, something went wrong'")) as google:
+            w.run(fetch, NOW, send=lambda s, b: None)
+        self.assertEqual([call.args[0] for call in google.call_args_list], list(w.DATES))
+        self.assertEqual(self.main_reads(fetch), [("api", date) for date in w.DATES])
+
+    def test_partial_second_pass_still_counts_against_health(self):
+        class OopsThenPartial(self.OopsOnce):
+            def google(self, date, origin, dest, max_stops=None):
+                rows, meta = super().google(date, origin, dest, max_stops)
+                if (date, origin, dest) == ("2027-02-08", "BLR", "UDR"):
+                    return [offer("2027-02-08T01:00", 465, 21094)], {"rows": 1, "partial": "1 of 96 rows read"}
+                return rows, meta
+        fetch = OopsThenPartial([])
+        w.run(fetch, NOW, send=lambda s, b: None)
+        h = self.state()["health"]["google:2027-02-08"]
+        self.assertEqual(h["fails"], 1)
+        self.assertIn("second try", h["last_error"])
+        rec = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(rec["best"]["through"]["price"], 21094)  # the rows it did read are kept
 
     def test_partial_google_read_counts_against_health(self):
         class Partial(FakeFetch):
@@ -485,7 +580,7 @@ class FakeFC:
         p = self.pages.pop(0)
         if isinstance(p, Exception):
             raise p
-        g = {"results": str(p["results"]), "none": False, "oops": False, "labels": p["labels"]}
+        g = {"results": str(p["results"]), "none": False, "oops": p.get("oops", False), "labels": p["labels"]}
         return {"actions": {"javascriptReturns": [{"value": "clicked"}, {"value": json.dumps(g)}]}}
 
 
@@ -493,7 +588,80 @@ class RoundThree(RunFlow):
     def setUp(self):
         super().setUp()
         self.labels = json.loads((FX / "google_2027-02-08.json").read_text())["labels"]
-        w.time.sleep = lambda s: None  # no real waits between scripted attempts
+        self.enterContext(patch.object(w.time, "sleep", lambda s: None))  # no real waits between scripted attempts
+
+    def test_only_three_oops_pages_raise_google_oops(self):
+        oops = {"oops": True, "results": 0, "labels": []}
+        timeout = RuntimeError("Firecrawl: timeout")
+        for pages, error in (([oops, oops, oops], w.GoogleOops), ([timeout, timeout, oops], RuntimeError),
+                             ([oops, timeout, oops], RuntimeError)):
+            with self.subTest(pages=pages):
+                with self.assertRaises(RuntimeError) as caught:
+                    w.Live(FakeFC(pages)).google(*FEB8[1:])
+                self.assertIs(type(caught.exception), error)
+                self.assertEqual(str(caught.exception), "Google: 'Oops, something went wrong'")
+
+    def test_slow_oops_retry_preserves_through_alert(self):
+        feb7, feb8 = w.DATES
+        fare = self.labels[1].replace("21094", "16000")
+        ct_page = (FX / "cleartrip_A_2027-02-08.txt").read_text()
+        for due in [list(w.CARD_OFFERS), ["HDFCREGALIACT"], []]:
+            with self.subTest(due=due):
+                self.skip_sweeps()
+                state = self.state()
+                for code in due:
+                    del state["sweeps"][f"card-offer:{code}"]
+                w.save_state(state)
+                elapsed = bad_date_calls = 0
+
+                def advance(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                def wire(req, timeout):
+                    nonlocal bad_date_calls
+                    body = json.loads(req.data)
+                    url = body.get("url")
+                    if "alexandria" in body:
+                        advance(8)
+                        data = {"alexandria": [{"data": {"price_scope": "one_way_total", "query": {"currency": "INR"},
+                                                         "flights": []}}]}
+                    elif url in (w.google_url(feb7, "BLR", "UDR", 1), w.google_url(feb8, "BLR", "UDR", 1)):
+                        oops = url == w.google_url(feb7, "BLR", "UDR", 1)
+                        if oops:
+                            bad_date_calls += 1
+                            if bad_date_calls > 3:
+                                advance(timeout)
+                                raise TimeoutError("read timed out")
+                        advance(23 if oops else 22)
+                        page = {"oops": oops, "none": oops, "results": None if oops else "1", "labels": [] if oops else [fare]}
+                        data = {"actions": {"javascriptReturns": [{"value": "clicked"}, {"value": json.dumps(page)}]}}
+                    elif "all-offers" in url:
+                        advance(2)
+                        data = {"markdown": "7% CTFKAXIS HDFCREGALIACT"}
+                    elif url == w.cleartrip_url(feb8):
+                        advance(18)
+                        data = {"actions": {"javascriptReturns": [{"value": "ok"}, {"value": ct_page}]}}
+                    else:
+                        raise AssertionError(f"Unexpected URL {url}")
+                    return io.BytesIO(json.dumps({"success": True, "data": data}).encode())
+
+                send = Mock()
+                with patch.object(w.time, "monotonic", lambda: elapsed), patch.object(w.time, "sleep", advance), \
+                     patch.object(w, "GOOGLE_SECOND_TRY_WAIT_S", 60), patch.object(w.urllib.request, "urlopen", wire):
+                    self.assertEqual(w.run(w.Live(w.Firecrawl("test")), NOW, send), 0)
+                send.assert_called_once()
+                self.assertIn("₹16,000", send.call_args.args[0])
+                status = json.loads((w.DATA / "history.jsonl").read_text().splitlines()[-1])["status"]
+                self.assertEqual(status["confirm:through"], "ok")
+                self.assertEqual(status[f"cleartrip:{feb8}:12 AM - 8 AM"], "ok, priced 0")
+                for code in due:
+                    self.assertEqual(status[f"card-offer:{code}"], "ok, active")
+                if due:
+                    self.assertEqual(bad_date_calls, 3)
+                else:
+                    self.assertGreater(bad_date_calls, 3)
+                self.assertLess(elapsed, w.RUN_BUDGET_S)
 
     def test_unparsed_row_makes_the_read_partial(self):
         bad = "From 999 Indian rupees. A label format nobody has seen. Select flight"
