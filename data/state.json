@@ -71,8 +71,8 @@
    "last_error": "FAIL Google: 'Oops, something went wrong'"
   },
   "google:2027-02-08": {
-   "alerted": true,
-   "fails": 3,
+   "alerted": false,
+   "fails": 0,
    "last_error": "FAIL Google: 'Oops, something went wrong'"
   },
   "hidden-city:BOM:2027-02-07": {
@@ -100,9 +100,9 @@
    "fails": 0
   },
   "self-transfer": {
-   "alerted": false,
-   "fails": 2,
-   "last_error": "partial, 31 pairs"
+   "alerted": true,
+   "fails": 3,
+   "last_error": "partial, 33 pairs"
   }
  },
  "sweeps": {
@@ -131,7 +131,7 @@
    "ok_at": "2026-12-06T02:52+05:30"
   },
   "self-transfer": {
-   "fail_at": "2026-12-06T19:21+05:30"
+   "fail_at": "2026-12-07T00:25+05:30"
   }
  }
 }
