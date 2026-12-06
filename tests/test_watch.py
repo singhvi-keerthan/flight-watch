@@ -258,7 +258,7 @@ class RunFlow(unittest.TestCase):
 
         class Broken(FakeFetch):
             def google(self, *a, **k):
-                raise RuntimeError("Google: 'Oops, something went wrong'")
+                raise w.GoogleOops("Google: 'Oops, something went wrong'")
         self.assertEqual(w.run(Broken([]), NOW, send=lambda s, b: None), 1)
         self.assertFalse(self.state()["alerts"]["through"]["armed"])
 
@@ -298,7 +298,7 @@ class RunFlow(unittest.TestCase):
     def test_health_alert_on_third_failure_then_recovery(self):
         class Broken(FakeFetch):
             def google(self, *a, **k):
-                raise RuntimeError("Google: 'Oops, something went wrong'")
+                raise w.GoogleOops("Google: 'Oops, something went wrong'")
         sent = []
         for _ in range(3):
             w.run(Broken([]), NOW, send=lambda s, b: sent.append(s))
@@ -315,7 +315,7 @@ class RunFlow(unittest.TestCase):
             if (date, origin, dest) == ("2027-02-08", "BLR", "UDR") and not any(
                     c[:2] == ("google", date) for c in self.calls):
                 self.calls.append(("google", date, origin, dest))
-                raise RuntimeError("Google: 'Oops, something went wrong'")
+                raise w.GoogleOops("Google: 'Oops, something went wrong'")
             return super().google(date, origin, dest, max_stops)
 
     def main_reads(self, fetch):
@@ -337,7 +337,7 @@ class RunFlow(unittest.TestCase):
         class Broken(FakeFetch):
             def google(self, date, origin, dest, max_stops=None):
                 self.calls.append(("google", date, origin, dest))
-                raise RuntimeError("Google: 'Oops, something went wrong'")
+                raise w.GoogleOops("Google: 'Oops, something went wrong'")
         fetch = Broken([])
         w.run(fetch, NOW, send=lambda s, b: None)
         self.assertEqual(self.main_reads(fetch)[:6], ["2027-02-07", ("api", "2027-02-07"), "2027-02-08",
@@ -376,6 +376,13 @@ class RunFlow(unittest.TestCase):
         self.assertEqual([c for c in self.main_reads(fetch) if not isinstance(c, tuple)][:2],
                          ["2027-02-07", "2027-02-08"])
         self.assertEqual(len([c for c in self.main_reads(fetch) if c == "2027-02-08"]), 1)
+
+    def test_plain_runtime_error_with_oops_gets_no_second_pass(self):
+        fetch = FakeFetch([])
+        with patch.object(fetch, "google", side_effect=RuntimeError("Google: 'Oops, something went wrong'")) as google:
+            w.run(fetch, NOW, send=lambda s, b: None)
+        self.assertEqual([call.args[0] for call in google.call_args_list], list(w.DATES))
+        self.assertEqual(self.main_reads(fetch), [("api", date) for date in w.DATES])
 
     def test_partial_second_pass_still_counts_against_health(self):
         class OopsThenPartial(self.OopsOnce):
@@ -573,7 +580,7 @@ class FakeFC:
         p = self.pages.pop(0)
         if isinstance(p, Exception):
             raise p
-        g = {"results": str(p["results"]), "none": False, "oops": False, "labels": p["labels"]}
+        g = {"results": str(p["results"]), "none": False, "oops": p.get("oops", False), "labels": p["labels"]}
         return {"actions": {"javascriptReturns": [{"value": "clicked"}, {"value": json.dumps(g)}]}}
 
 
@@ -582,6 +589,17 @@ class RoundThree(RunFlow):
         super().setUp()
         self.labels = json.loads((FX / "google_2027-02-08.json").read_text())["labels"]
         self.enterContext(patch.object(w.time, "sleep", lambda s: None))  # no real waits between scripted attempts
+
+    def test_only_three_oops_pages_raise_google_oops(self):
+        oops = {"oops": True, "results": 0, "labels": []}
+        timeout = RuntimeError("Firecrawl: timeout")
+        for pages, error in (([oops, oops, oops], w.GoogleOops), ([timeout, timeout, oops], RuntimeError),
+                             ([oops, timeout, oops], RuntimeError)):
+            with self.subTest(pages=pages):
+                with self.assertRaises(RuntimeError) as caught:
+                    w.Live(FakeFC(pages)).google(*FEB8[1:])
+                self.assertIs(type(caught.exception), error)
+                self.assertEqual(str(caught.exception), "Google: 'Oops, something went wrong'")
 
     def test_slow_oops_retry_preserves_through_alert(self):
         feb7, feb8 = w.DATES

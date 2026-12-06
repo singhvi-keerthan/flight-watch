@@ -46,7 +46,7 @@ HIDDEN_CITY_EVERY_H = 156   # 6.5 days
 RETRY_FAILED_SWEEP_H = 4
 FAIL_ALERT_AFTER = 3
 RUN_BUDGET_S = 15 * 60      # workflow timeout is 20 min; leave room to save and commit
-GOOGLE_SECOND_TRY_WAIT_S = 60  # pause before re-reading a main Google page that showed "Oops" on its last attempt
+GOOGLE_SECOND_TRY_WAIT_S = 60  # pause before re-reading a main Google page that showed "Oops" on all three attempts
 GOOGLE_SECOND_TRY_BY_S = 5 * 60  # ...and only if the run is younger than this (see run() step 1b)
 SWEEP_START_BY_S = 7 * 60   # don't start optional sweeps after this
 
@@ -401,6 +401,10 @@ G_GRAB = r"""(()=>{const s=[],seen=new Set();document.querySelectorAll('[aria-la
 CT_CLICK = r"""(()=>{const w=%s;const el=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&(e.textContent||'').trim()===w);if(!el)return 'missing';(el.closest('label,[role=checkbox],button,li,div')||el).click();return 'ok'})()"""
 
 
+class GoogleOops(RuntimeError):
+    """Google showed its Oops page on every attempt."""
+
+
 class Live:
     def __init__(self, fc: Firecrawl):
         self.fc = fc
@@ -430,7 +434,9 @@ class Live:
         last, results = "", None
         seen: dict[str, dict] = {}
         unparsed = set()
-        for attempt in range(3):  # Google intermittently serves "Oops, something went wrong"
+        attempts = range(3)
+        oops_count = 0
+        for attempt in attempts:  # Google intermittently serves "Oops, something went wrong"
             if attempt:
                 time.sleep(10)
             try:
@@ -443,6 +449,7 @@ class Live:
                 continue
             g = json.loads(js[-1]["value"])
             if g["oops"]:
+                oops_count += 1
                 last = "Google: 'Oops, something went wrong'"
                 continue
             if not g["labels"]:
@@ -472,6 +479,8 @@ class Live:
             last = f"{len(seen)} of {results or len(seen) + len(unparsed)} rows read"
         if seen:
             return list(seen.values()), {"rows": len(seen), "results": results, "partial": last}
+        if oops_count == len(attempts):
+            raise GoogleOops(last)
         raise RuntimeError(last)
 
     def api(self, date: str, origin: str, dest: str, **opts) -> dict:
@@ -790,7 +799,7 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                 status[google_status] = f"partial ({meta['partial']})"
             except Exception as e:  # noqa: BLE001 - every failure is reported, none is fatal
                 status[google_status] = f"FAIL {e}"
-                if "Oops" in str(e):
+                if isinstance(e, GoogleOops):
                     oops.append(date)
             complete = False
             try:
@@ -802,8 +811,8 @@ def run(fetch, now: dt.datetime | None = None, send=send_email) -> int:
                     no_fares[date] = f"No fares at all for {date}: {status[google_status]}; fallback: {e}"
 
         # 1b. Google's "Oops" comes in windows: 2026-12-05/06 Feb 8 failed all 3 attempts (~30 s apart) in 3 runs in
-        #     a row while Feb 7 read fine; a fresh sequence failed twice, then read all 96 rows ~45 s later. So re-read an
-        #     Oops date once more after a pause. Sweep runs used 748-842 s, so skip those and due card checks.
+        #     a row while Feb 7 read fine; a fresh sequence failed twice, then read all 96 rows ~45 s later. Re-read a
+        #     date only if all three attempts showed Oops. Sweep runs used 748-842 s, so skip those and due card checks.
         if oops and not any_sweep_due(state, now) and time.monotonic() - t0 < GOOGLE_SECOND_TRY_BY_S:
             # Reserve the longest observed non-sweep run (202 s), a final in-flight call (120 s),
             # and its remaining retry sleeps (8 s in Firecrawl.call and 2 x 10 s in Live.google).
