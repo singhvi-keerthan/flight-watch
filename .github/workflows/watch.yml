@@ -1,8 +1,10 @@
 name: flight-watch
 
 on:
-  schedule:
-    - cron: "30 4,10,16 * * *"   # 10:00, 16:00, 22:00 IST (Keerthan: "one at 10 am ... middle of the day ... 10 pm"); GitHub often starts these late
+  # 10:00, 16:00, 22:00 IST (Keerthan: "one at 10 am ... middle of the day ... 10 pm"): cron-job.org calls
+  # workflow_dispatch at 04:30/10:30/16:30 UTC (no inputs -> test_email false), until 8 Feb 08:00 IST. Set in
+  # scheduled-runs jobs.json + scripts/cronjob_triggers.py. GitHub's own schedule was removed 2026-12-06: it ran
+  # the first slot 3h21m late and dropped the one before (Keerthan: cron-job.org, remove GitHub's cron).
   workflow_dispatch:
     inputs:
       test_email:
