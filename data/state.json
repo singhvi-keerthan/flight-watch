@@ -101,8 +101,8 @@
   },
   "self-transfer": {
    "alerted": true,
-   "fails": 3,
-   "last_error": "partial, 33 pairs"
+   "fails": 4,
+   "last_error": "partial, 31 pairs"
   }
  },
  "sweeps": {
@@ -131,7 +131,7 @@
    "ok_at": "2026-12-06T02:52+05:30"
   },
   "self-transfer": {
-   "fail_at": "2026-12-07T00:25+05:30"
+   "fail_at": "2026-12-07T10:01+05:30"
   }
  }
 }
