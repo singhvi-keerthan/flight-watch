@@ -54,12 +54,13 @@
   },
   "cleartrip:2027-02-07:8 PM - 12 AM": {
    "alerted": false,
-   "fails": 0
+   "fails": 1,
+   "last_error": "FAIL Cleartrip time filter not applied (missing)"
   },
   "cleartrip:2027-02-08:12 AM - 8 AM": {
    "alerted": false,
-   "fails": 0,
-   "last_error": "partial (21 of 22 cards read), priced 9"
+   "fails": 1,
+   "last_error": "FAIL Cleartrip time filter not applied (missing)"
   },
   "coverage": {
    "alerted": false,
@@ -67,12 +68,12 @@
   },
   "google:2027-02-07": {
    "alerted": false,
-   "fails": 1,
+   "fails": 0,
    "last_error": "FAIL Google: 'Oops, something went wrong'"
   },
   "google:2027-02-08": {
    "alerted": false,
-   "fails": 0,
+   "fails": 1,
    "last_error": "FAIL Google: 'Oops, something went wrong'"
   },
   "hidden-city:BOM:2027-02-07": {
@@ -101,8 +102,8 @@
   },
   "self-transfer": {
    "alerted": true,
-   "fails": 5,
-   "last_error": "partial, 33 pairs"
+   "fails": 6,
+   "last_error": "partial, 31 pairs"
   }
  },
  "sweeps": {
@@ -131,7 +132,7 @@
    "ok_at": "2026-12-06T02:52+05:30"
   },
   "self-transfer": {
-   "fail_at": "2026-12-07T16:01+05:30"
+   "fail_at": "2026-12-07T22:01+05:30"
   }
  }
 }
