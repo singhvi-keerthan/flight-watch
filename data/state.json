@@ -102,7 +102,7 @@
   },
   "self-transfer": {
    "alerted": true,
-   "fails": 12,
+   "fails": 13,
    "last_error": "partial, 31 pairs"
   }
  },
@@ -132,7 +132,7 @@
    "ok_at": "2026-12-06T02:52+05:30"
   },
   "self-transfer": {
-   "fail_at": "2026-12-09T22:01+05:30"
+   "fail_at": "2026-12-10T10:01+05:30"
   }
  }
 }
