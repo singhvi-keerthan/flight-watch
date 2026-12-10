@@ -54,12 +54,12 @@
   },
   "cleartrip:2027-02-07:8 PM - 12 AM": {
    "alerted": false,
-   "fails": 0,
+   "fails": 1,
    "last_error": "FAIL Cleartrip time filter not applied (missing)"
   },
   "cleartrip:2027-02-08:12 AM - 8 AM": {
    "alerted": false,
-   "fails": 0,
+   "fails": 1,
    "last_error": "FAIL Cleartrip time filter not applied (missing)"
   },
   "coverage": {
@@ -102,8 +102,8 @@
   },
   "self-transfer": {
    "alerted": true,
-   "fails": 14,
-   "last_error": "partial, 31 pairs"
+   "fails": 15,
+   "last_error": "partial, 33 pairs"
   }
  },
  "sweeps": {
@@ -132,7 +132,7 @@
    "ok_at": "2026-12-06T02:52+05:30"
   },
   "self-transfer": {
-   "fail_at": "2026-12-10T16:01+05:30"
+   "fail_at": "2026-12-10T22:01+05:30"
   }
  }
 }
