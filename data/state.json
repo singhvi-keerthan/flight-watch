@@ -114,16 +114,16 @@
   },
   "self-transfer": {
    "alerted": true,
-   "fails": 19,
+   "fails": 20,
    "last_error": "partial, 33 pairs"
   }
  },
  "sweeps": {
   "card-offer:CTFKAXIS": {
-   "ok_at": "2026-12-06T03:05+05:30"
+   "ok_at": "2026-12-12T16:01+05:30"
   },
   "card-offer:HDFCREGALIACT": {
-   "ok_at": "2026-12-06T03:05+05:30"
+   "ok_at": "2026-12-12T16:01+05:30"
   },
   "hidden-city:BOM:2027-02-07": {
    "ok_at": "2026-12-06T02:52+05:30"
@@ -144,7 +144,7 @@
    "ok_at": "2026-12-06T02:52+05:30"
   },
   "self-transfer": {
-   "fail_at": "2026-12-12T10:01+05:30"
+   "fail_at": "2026-12-12T16:01+05:30"
   }
  }
 }
