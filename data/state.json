@@ -9,7 +9,7 @@
    "last": null
   },
   "through": {
-   "armed": false,
+   "armed": true,
    "at": "2026-12-11T16:01+05:30",
    "last": 14437,
    "sources": [
@@ -62,7 +62,7 @@
   },
   "cleartrip:2027-02-07:8 PM - 12 AM": {
    "alerted": false,
-   "fails": 1,
+   "fails": 0,
    "last_error": "FAIL Cleartrip time filter not applied (missing)"
   },
   "cleartrip:2027-02-08:12 AM - 8 AM": {
@@ -114,7 +114,7 @@
   },
   "self-transfer": {
    "alerted": true,
-   "fails": 18,
+   "fails": 19,
    "last_error": "partial, 33 pairs"
   }
  },
@@ -144,7 +144,7 @@
    "ok_at": "2026-12-06T02:52+05:30"
   },
   "self-transfer": {
-   "fail_at": "2026-12-11T22:01+05:30"
+   "fail_at": "2026-12-12T10:01+05:30"
   }
  }
 }
